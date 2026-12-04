@@ -1,0 +1,16 @@
+[package]
+name = "exe-patch"
+version = "0.1.0"
+edition = "2021"
+
+# Standalone workspace: keeps this tool out of the root workspace members/lockfile.
+[workspace]
+
+[dependencies]
+zstd = "0.13"
+sha2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+strip = true

@@ -1,0 +1,368 @@
+//! Douyu live danmaku protocol implementation.
+//!
+//! Douyu uses STT (Serialized Text Transfer) format over WebSocket:
+//! - Binary header: length (4 bytes LE) + length (4 bytes LE) + type (4 bytes LE)
+//! - Body: STT-encoded text + null terminator
+//! - Message types: loginreq, joingroup, chatmsg, dgb (gift), uenter
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use regex::Regex;
+use reqwest::header::{HeaderMap, HeaderValue, ORIGIN, REFERER, USER_AGENT};
+use tracing::debug;
+
+use crate::codec::stt;
+use crate::error::{DanmakuError, Result};
+use crate::message::{ChatMessage, DEFAULT_COLOR, DanmakuEvent, EnterMessage, GiftMessage};
+use crate::protocols::{
+    ConnectionInfo, DecodeResult, HeartbeatConfig, Platform, PlatformContext, RegistrationData,
+};
+
+/// TCP endpoints for Douyu danmaku.
+const TCP_URL: &str = "tcp://danmuproxy.douyu.com:8601";
+const FALLBACK_TCP_URL: &str = "tcp://danmuproxy.douyu.com:8602";
+const USER_AGENT_STRING: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+/// Message type code.
+const MSG_TYPE: u32 = 689; // 0x02b1
+
+/// Heartbeat packet: type@=mrkl/
+const HEARTBEAT: &[u8] = &[
+    0x14, 0x00, 0x00, 0x00, // length = 20
+    0x14, 0x00, 0x00, 0x00, // length = 20
+    0xb1, 0x02, 0x00, 0x00, // type = 689
+    0x74, 0x79, 0x70, 0x65, 0x40, 0x3d, 0x6d, 0x72, 0x6b, 0x6c, 0x2f, 0x00, // type@=mrkl/\0
+];
+
+/// Color mapping for Douyu danmaku.
+fn color_from_code(code: Option<&str>) -> u32 {
+    match code {
+        Some("0") => 16777215, // white
+        Some("1") => 16717077, // red
+        Some("2") => 2000880,  // green
+        Some("3") => 8046667,  // blue
+        Some("4") => 16744192, // orange
+        Some("5") => 10172916, // purple
+        Some("6") => 16738740, // pink
+        _ => DEFAULT_COLOR,
+    }
+}
+
+/// Douyu live danmaku protocol.
+pub struct Douyu;
+
+impl Douyu {
+    /// Create a new Douyu protocol handler.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Extract room ID from URL.
+    fn extract_room_id(url: &str) -> Option<String> {
+        let re = Regex::new(r"douyu\.com/(\d+)").ok()?;
+        re.captures(url)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+    }
+
+    /// Build default WebSocket headers.
+    fn default_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(ORIGIN, HeaderValue::from_static("https://www.douyu.com"));
+        headers.insert(REFERER, HeaderValue::from_static("https://www.douyu.com"));
+        headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STRING));
+        headers
+    }
+
+    /// Build a STT packet with header.
+    fn build_packet(data: &str) -> Vec<u8> {
+        let body = data.as_bytes();
+        let length = (9 + body.len()) as u32; // header(8) + type(4) - length(4) + body + null
+
+        let mut packet = Vec::with_capacity(12 + body.len() + 1);
+
+        // Length (twice, little-endian)
+        packet.extend_from_slice(&length.to_le_bytes());
+        packet.extend_from_slice(&length.to_le_bytes());
+
+        // Message type (little-endian)
+        packet.extend_from_slice(&MSG_TYPE.to_le_bytes());
+
+        // Body + null terminator
+        packet.extend_from_slice(body);
+        packet.push(0x00);
+
+        packet
+    }
+
+    /// Parse messages from raw data.
+    ///
+    /// M35: a Douyu frame header is length, length, type. Both length
+    /// fields must agree and the type must be 689; a mismatched frame is
+    /// discarded (parsing stops — with a corrupt length the next boundary
+    /// cannot be trusted).
+    fn parse_messages(data: &[u8]) -> Vec<DanmakuEvent> {
+        let mut events = Vec::new();
+
+        // Find all messages (they end with null byte and start with "type@=")
+        let mut start = 0;
+        while start < data.len() {
+            // Skip header (12 bytes)
+            if start + 12 > data.len() {
+                break;
+            }
+
+            let length = u32::from_le_bytes([
+                data[start],
+                data[start + 1],
+                data[start + 2],
+                data[start + 3],
+            ]) as usize;
+            let second_length = u32::from_le_bytes([
+                data[start + 4],
+                data[start + 5],
+                data[start + 6],
+                data[start + 7],
+            ]) as usize;
+            let msg_type = u32::from_le_bytes([
+                data[start + 8],
+                data[start + 9],
+                data[start + 10],
+                data[start + 11],
+            ]);
+
+            // The length covers the 8 header bytes after itself plus the
+            // body and its null terminator, so it is at least 9.
+            if length < 9 || length != second_length || msg_type != MSG_TYPE {
+                debug!(
+                    "Douyu frame header mismatch at offset {start}: length={length}, second_length={second_length}, type={msg_type}; discarding frame"
+                );
+                break;
+            }
+
+            if start + 4 + length > data.len() {
+                break;
+            }
+
+            // Extract body (skip header, remove null terminator)
+            let body_start = start + 12;
+            let body_end = start + 4 + length - 1; // -1 for null terminator
+
+            if body_end > body_start
+                && body_end <= data.len()
+                && let Ok(text) = std::str::from_utf8(&data[body_start..body_end])
+                && let Some(event) = Self::parse_stt_message(text)
+            {
+                events.push(event);
+            }
+
+            start += 4 + length;
+        }
+
+        events
+    }
+
+    /// Parse a single STT message.
+    fn parse_stt_message(text: &str) -> Option<DanmakuEvent> {
+        let msg = stt::decode(text);
+
+        let msg_type = msg.get_str("type")?;
+
+        match msg_type {
+            "chatmsg" => {
+                let name = msg.get_str("nn").unwrap_or("").to_string();
+                let content = msg.get_str("txt").unwrap_or("").to_string();
+                let color = color_from_code(msg.get_str("col"));
+
+                if content.is_empty() {
+                    return None;
+                }
+
+                let mut chat = ChatMessage::new(content).with_color(color);
+                if !name.is_empty() {
+                    chat = chat.with_name(name);
+                }
+                if let Some(uid_str) = msg.get_str("uid")
+                    && let Ok(uid) = uid_str.parse::<u64>()
+                {
+                    chat = chat.with_uid(uid);
+                }
+
+                Some(DanmakuEvent::Chat(chat))
+            }
+            "dgb" => {
+                // Gift message
+                let name = msg.get_str("nn").unwrap_or("").to_string();
+                let gift_name = msg.get_str("gfn").unwrap_or("礼物").to_string();
+                let num: u32 = msg
+                    .get_str("gfcnt")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1);
+                let uid: u64 = msg.get_str("uid").and_then(|s| s.parse().ok()).unwrap_or(0);
+
+                let content = format!("{}投喂了{}个{}", name, num, gift_name);
+
+                Some(DanmakuEvent::Gift(GiftMessage {
+                    name,
+                    uid,
+                    gift_name,
+                    price: 0, // Douyu doesn't provide price in basic message
+                    num,
+                    content,
+                    timestamp: chrono::Utc::now(),
+                }))
+            }
+            "uenter" => {
+                let name = msg.get_str("nn").unwrap_or("").to_string();
+                let uid: Option<u64> = msg.get_str("uid").and_then(|s| s.parse().ok());
+
+                Some(DanmakuEvent::Enter(EnterMessage {
+                    name,
+                    uid,
+                    timestamp: chrono::Utc::now(),
+                }))
+            }
+            "loginres" => {
+                debug!("Douyu login response received");
+                None
+            }
+            _ => {
+                debug!("Unknown Douyu message type: {}", msg_type);
+                None
+            }
+        }
+    }
+}
+
+impl Default for Douyu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl Platform for Douyu {
+    fn name(&self) -> &'static str {
+        "Douyu"
+    }
+
+    async fn get_connection_info(
+        &self,
+        url: &str,
+        context: &PlatformContext,
+    ) -> Result<ConnectionInfo> {
+        // Get room ID
+        let room_id = if let Some(ref id) = context.room_id {
+            id.clone()
+        } else {
+            Self::extract_room_id(url)
+                .ok_or_else(|| DanmakuError::Decode("Invalid Douyu URL".to_string()))?
+        };
+
+        // Build registration packets
+        let login_packet = Self::build_packet(&format!("type@=loginreq/roomid@={}/", room_id));
+        let join_packet =
+            Self::build_packet(&format!("type@=joingroup/rid@={}/gid@=-9999/", room_id));
+
+        Ok(ConnectionInfo::new(TCP_URL)
+            .with_fallback_ws_urls(vec![FALLBACK_TCP_URL.to_string()])
+            .with_tcp_transport()
+            .with_registration(vec![
+                RegistrationData::Binary(login_packet),
+                RegistrationData::Binary(join_packet),
+            ])
+            .with_headers(Self::default_headers()))
+    }
+
+    fn heartbeat_config(&self) -> HeartbeatConfig {
+        HeartbeatConfig::binary(HEARTBEAT.to_vec(), Duration::from_secs(45))
+    }
+
+    fn decode_message(&self, msg: &[u8]) -> Result<DecodeResult> {
+        let events = Self::parse_messages(msg);
+        Ok(DecodeResult::with_events(events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_room_id() {
+        assert_eq!(
+            Douyu::extract_room_id("https://www.douyu.com/123456"),
+            Some("123456".to_string())
+        );
+        assert_eq!(
+            Douyu::extract_room_id("https://douyu.com/789"),
+            Some("789".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_connection_prefers_tcp_and_exposes_tcp_fallback() {
+        let conn = Douyu::new()
+            .get_connection_info("https://www.douyu.com/9999", &PlatformContext::new())
+            .await
+            .unwrap();
+
+        assert_eq!(conn.ws_url, TCP_URL);
+        assert_eq!(conn.fallback_ws_urls, vec![FALLBACK_TCP_URL.to_string()]);
+        assert_eq!(conn.transport, crate::protocols::ConnectionTransport::Tcp);
+        assert!(matches!(
+            conn.registration_data.as_slice(),
+            [RegistrationData::Binary(_), RegistrationData::Binary(_)]
+        ));
+    }
+
+    #[test]
+    fn test_build_packet() {
+        let data = "type@=mrkl/";
+        let packet = Douyu::build_packet(data);
+
+        // Length should be 9 + 11 = 20
+        assert_eq!(packet[0..4], [0x14, 0x00, 0x00, 0x00]);
+        assert_eq!(packet[4..8], [0x14, 0x00, 0x00, 0x00]);
+        assert_eq!(packet[8..12], [0xb1, 0x02, 0x00, 0x00]);
+        assert_eq!(&packet[12..23], data.as_bytes());
+        assert_eq!(packet[23], 0x00);
+    }
+
+    #[test]
+    fn parse_messages_validates_second_length_and_type() {
+        // Two valid packets back to back.
+        let first = Douyu::build_packet("type@=chatmsg/nn@=Alice/txt@=first/col@=1/");
+        let second = Douyu::build_packet("type@=chatmsg/nn@=Bob/txt@=second/col@=0/");
+        let mut both = first.clone();
+        both.extend_from_slice(&second);
+        assert_eq!(Douyu::parse_messages(&both).len(), 2);
+
+        // M35: second length field disagrees -> the frame is discarded.
+        let mut bad_length = first.clone();
+        bad_length.extend_from_slice(&second);
+        let offset = first.len();
+        bad_length[offset + 4..offset + 8].copy_from_slice(&999u32.to_le_bytes());
+        assert_eq!(Douyu::parse_messages(&bad_length).len(), 1);
+
+        // M35: wrong message type -> the frame is discarded.
+        let mut bad_type = first.clone();
+        bad_type.extend_from_slice(&second);
+        bad_type[offset + 8..offset + 12].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(Douyu::parse_messages(&bad_type).len(), 1);
+    }
+
+    #[test]
+    fn test_parse_stt_message() {
+        let text = "type@=chatmsg/nn@=TestUser/txt@=Hello World/col@=1/";
+        let event = Douyu::parse_stt_message(text);
+
+        assert!(event.is_some());
+        if let Some(DanmakuEvent::Chat(chat)) = event {
+            assert_eq!(chat.name, Some("TestUser".to_string()));
+            assert_eq!(chat.content, "Hello World");
+            assert_eq!(chat.color, 16717077); // red
+        }
+    }
+}

@@ -1,0 +1,219 @@
+name: Docker
+
+on:
+  push:
+    # Publish `master` as Docker `latest` image.
+    branches:
+      - master
+
+    # Publish `v1.2.3` tags as releases.
+    tags:
+      - v*
+
+  # Run tests for any PRs.
+  pull_request:
+
+# 顶层只保留读权限：test 任务会在 pull_request 事件下检出并构建
+# PR 代码，不应持有 packages 写权限
+permissions:
+  contents: read
+
+env:
+  # 镜像命名空间：归上游仓库 biliup/biliup 所有。本 fork 不拥有它，
+  # 推送与否见 build job 的 publish 判定（命名空间归属 + 显式授权）。
+  IMAGE_NAME: ghcr.io/biliup/caution
+
+jobs:
+  # Run tests.
+  # See also https://docs.docker.com/docker-hub/builds/automated-testing/
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get PR number, repo URL, and branch name
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            pr_number=$(jq -r .number < "$GITHUB_EVENT_PATH")
+            repo_url=$(jq -r .pull_request.head.repo.clone_url < "$GITHUB_EVENT_PATH")
+            branch_name=$GITHUB_HEAD_REF
+          else
+            pr_number=""
+            repo_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+            branch_name="master"
+          fi
+          echo "PR_NUMBER=$pr_number" >> $GITHUB_ENV
+          echo "REPO_URL=$repo_url" >> $GITHUB_ENV
+          echo "BRANCH_NAME=$branch_name" >> $GITHUB_ENV
+
+      - name: Run tests
+        run: |
+          if [ -f docker-compose.test.yml ]; then
+            # runner 已移除 docker-compose v1，统一使用 compose v2 子命令
+            docker compose --file docker-compose.test.yml build
+            docker compose --file docker-compose.test.yml run sut
+          else
+            # Dockerfile 已移除 git clone 兜底，不再传 repo_url/branch_name。
+          docker build --tag biliup-test . --file Dockerfile
+          fi
+
+      - name: Smoke test container
+        if: hashFiles('docker-compose.test.yml') == ''
+        run: |
+          docker run -d --name biliup-test -p 19159:19159 biliup-test
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:19159/; then
+              docker exec biliup-test test -s /opt/ds_update.log
+              docker rm -f biliup-test
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs biliup-test
+          exit 1
+
+
+  build:
+    needs: test
+    name: Build for ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    # 镜像命名空间 `ghcr.io/biliup/caution` 归上游仓库 biliup/biliup 所有。
+    # 本 fork 不拥有它：往这里推送会被上游拒绝
+    # （permission_denied: The requested installation does not exist）。
+    # 所以本 job **总是构建**，推不推由下面的 publish 判定决定：
+    # 只有「命名空间归属仓库 + 仓库管理员显式授权（仓库变量 PUBLISH_ENABLED=true）」才推。
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      publish: ${{ steps.publish.outputs.enabled }}
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+
+      # 推送判定：命名空间归属 + 显式授权，两个条件都满足才推送。
+      # 不满足时本 job 只构建镜像（产物不落到任何 registry），runner 上也没有 registry 凭据。
+      - name: Decide whether the image may be published
+        id: publish
+        env:
+          # `ghcr.io/biliup/caution` 的归属仓库：上游 biliup/biliup
+          NAMESPACE_OWNER_REPO: biliup/biliup
+          # 显式授权：仓库管理员设置仓库变量 PUBLISH_ENABLED=true
+          PUBLISH_AUTHORIZED: ${{ vars.PUBLISH_ENABLED }}
+        run: |
+          if [ "${{ github.repository }}" = "$NAMESPACE_OWNER_REPO" ] && [ "$PUBLISH_AUTHORIZED" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "只构建不推送：仓库 ${{ github.repository }} 不是镜像命名空间的归属方（$NAMESPACE_OWNER_REPO），或仓库变量 PUBLISH_ENABLED 不为 true。"
+          fi
+
+      - name: Login to GitHub Container Registry
+        if: steps.publish.outputs.enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        if: steps.publish.outputs.enabled == 'true'
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+
+      - name: Build (push by digest only when authorized)
+        id: build-and-push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          load: false
+          push: ${{ steps.publish.outputs.enabled == 'true' }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: ${{ steps.publish.outputs.enabled == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE_NAME) || '' }}
+
+      - name: Export digest
+        if: steps.publish.outputs.enabled == 'true'
+        run: |
+          mkdir -p ${{ runner.temp }}/digests
+          digest="${{ steps.build-and-push.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - name: Generate artifact name
+        id: artifact-name
+        if: steps.publish.outputs.enabled == 'true'
+        run: |
+          # Use bash parameter expansion to replace '/' with '-' in platform name
+          SAFE_PLATFORM="${{ matrix.platform }}"
+          SAFE_PLATFORM="${SAFE_PLATFORM//\//-}"
+          echo "name=digests-${SAFE_PLATFORM}" >> $GITHUB_OUTPUT
+
+      - name: Upload digest
+        if: steps.publish.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact-name.outputs.name }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Merge and tag manifest
+    needs: build
+    runs-on: ubuntu-latest
+    # 只有真的推送过 digest 才合并清单：fork 只构建不推送时（publish=false）本 job 跳过。
+    if: github.event_name == 'push' && needs.build.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+
+      - name: Create manifest list and push
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf '${{ env.IMAGE_NAME }}@sha256:%s ' *)
+
+      - name: Inspect image
+        run: |
+          docker buildx imagetools inspect ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}

@@ -1,0 +1,74 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # biliup-cli 通过 rust-embed 嵌入 out/ 前端产物，需要先构建
+      # 根与 web 是两个独立包，根 build 只是 npm --prefix web run build，
+      # 不会安装 web 依赖；干净检出必须分别 npm ci，否则 vite/vue 解析失败、out/ 不产出。
+      - name: Install root and web dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - name: Build frontend
+        run: |
+          node --test npm/tests/*.test.cjs
+          npm run build
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+      # target/ 不再跨运行搬运，避免旧测试二进制/测试残留被复用；只有 master 写入缓存
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      # 媒体测试必须使用真实 FFmpeg 和与预览共用的中文字体；XML -> ASS 使用内置 Rust 转换器，
+      # 不再安装外部转换器。de_DE 让逗号小数点 Locale 下的转换一致性测试真正运行。
+      - name: Install media test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg locales
+          sudo locale-gen de_DE.UTF-8
+          locale -a | grep -qi de_DE
+      # 打印 FFmpeg 版本：切片边界测试对版本敏感，保留此步骤便于后续排查环境差异
+      - name: Show FFmpeg version
+        run: |
+          ffmpeg -version
+          ffmpeg -hide_banner -encoders | head -n 20
+      # 随包字体不进仓库：按固定 SHA-256 取回，缺字体时相关用例会跳过而不是真跑
+      - name: Fetch render fonts
+        run: |
+          dir=crates/biliup-cli/assets/render-tools/fonts
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/NotoSansSC-Regular.otf" 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf'
+          echo "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b  $dir/NotoSansSC-Regular.otf" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$dir/NotoEmoji.ttf" 'https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/notoemoji/NotoEmoji%5Bwght%5D.ttf'
+          echo "de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551  $dir/NotoEmoji.ttf" | sha256sum -c -
+      - name: Run tests
+        run: cargo test --locked --workspace
+
+  # 根 workspace 锁漂移会让 cargo test --locked 在干净 CI 直接失败。
+  root-lockfile:
+    name: Root Cargo.lock up to date
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: cargo metadata --locked (root workspace)
+        run: cargo metadata --locked --format-version 1 > /dev/null
