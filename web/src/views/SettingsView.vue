@@ -25,6 +25,12 @@ import type { AppConfig } from '@/api/types'
 import { validateFilenameTemplate } from '@/lib/filename-template'
 import { errorMessage, isMiniApp } from '@/lib/runtime-bridge'
 import { appearance, setAppearance, type AppearanceMode } from '@/lib/appearance'
+import {
+  downloaderOptions,
+  qualityOptions,
+  protocolOptions,
+  modeOptions,
+} from '@/config/settings-options'
 
 const message = useMessage()
 
@@ -50,27 +56,6 @@ const form = reactive({
   douyin_danmaku: false,
   kuaishou_cookie: '',
 })
-
-const downloaderOptions = [
-  { label: 'FFmpeg', value: 'ffmpeg' },
-  { label: 'Stream Gears（推荐，边录边传）', value: 'stream-gears' },
-  { label: 'Streamlink', value: 'streamlink' },
-  { label: '同步下载器 sync-downloader', value: 'sync-downloader' },
-  { label: 'Mesio', value: 'mesio' },
-]
-
-const qualityOptions = [
-  { label: '原画 origin', value: 'origin' },
-  { label: '超清 uhd', value: 'uhd' },
-  { label: '高清 hd', value: 'hd' },
-  { label: '标清 sd', value: 'sd' },
-  { label: '流畅 ld', value: 'ld' },
-]
-
-const protocolOptions = [
-  { label: 'FLV（推荐）', value: 'flv' },
-  { label: 'HLS', value: 'hls' },
-]
 
 function applyConfig(config: AppConfig) {
   form.sync_save_dir = config.sync_save_dir ?? ''
@@ -159,10 +144,6 @@ const engineFfmpegPath = ref('')
 const engineLoading = ref(false)
 const engineError = ref('')
 const engineAvailable = ref(true)
-const modeOptions = [
-  { label: 'Sidecar（内置引擎）', value: 'sidecar' },
-  { label: '外部常驻服务 / 远端实例', value: 'remote' },
-]
 
 async function loadRuntimeStatus() {
   if (!isMiniApp()) {
