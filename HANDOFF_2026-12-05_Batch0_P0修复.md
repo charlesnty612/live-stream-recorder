@@ -18,7 +18,7 @@
 
 1. **BUG-01 前提成立**：`crates/biliup-cli/src/entry.rs:254` 只读 `AMOEBA_DESKTOP_TOKEN` 环境变量，全仓无 `--desktop-token` CLI 定义（仅测试字符串出现），确认 Sidecar 模式必失败。
 2. **BUG-10/11 前提成立**：`db-maintenance.sh` restore 直接 `cp` 不删残留 WAL；`release.yml` prepare job checkout 自引用 `needs.prepare.outputs.sha`。
-3. **bridge token 前提被证伪（关键裁决）**：报告 BUG-02/03 建议「引入宿主一次性桥接令牌」。核查 `code.minimax.cn/docs/miniapp/host/security` 实文档（非声称），确认宿主已在所有 `node:http` 服务前装请求守卫：每次运行生成 32 字节凭据、Host 必须精确等于 `127.0.0.1:端口`（防 DNS rebinding）、凭据常量时间比对、页面不持有凭据且页面自设同名头会被覆盖。因此**不引入 bridge token**：它与宿主安全模型冲突且冗余。实际生效的 Node 侧防线是「回环 Host + 严格同源 Origin（含端口）」纵深校验 + 文件白名单/realpath。
+3. **bridge token 按文档声称未实施（关键裁决，非实测）**：报告 BUG-02/03 建议「引入宿主一次性桥接令牌」。依据官方文档 `code.minimax.cn/docs/miniapp/host/security`（**声称，本会话未探针实测**）：宿主在所有 `node:http` 服务前装请求守卫——每次运行生成 32 字节凭据、Host 必须精确等于 `127.0.0.1:端口`（防 DNS rebinding）、凭据常量时间比对、页面不持有凭据且页面自设同名头会被覆盖。据此**不引入 bridge token**（与宿主安全模型冲突且冗余），这是对修复方案的偏离。若宿主行为与文档不符，`/_miniapp/*` 写接口只剩 Node 侧一道闸（且 `isLoopbackControl` 在 Origin 缺失时放行）。Node 侧已落地「回环 Host + 严格同源 Origin（含端口）」纵深校验 + 文件白名单/realpath。守卫实测方法见第五节限制 5。
 
 ## 三、修改清单（6 文件 + 1 新测试）
 
@@ -46,9 +46,10 @@
 ## 五、已知限制 / 偏离说明
 
 1. **BUG-03 原型污染危害降级**：报告称「原型污染」，实测基线 `out['__proto__']=...` 只设置配置对象自身原型，且 `get()`/`secrets()`/`raw()` 全部 `clone` 后返回，污染不可外部观测、无全局影响。本次仍按零容忍修复（字段白名单 + 拒原型键），但不宣称「修复了全局原型污染漏洞」。
-2. **bridge token 不实施**：依据官方安全文档实测（见二.3），宿主守卫已覆盖 DNS rebinding 与凭据校验。宿主运行时按设计注入 `window.__DESKTOP_TOKEN__` 的机制未在源码内（由宿主 MCode runtime 注入），本仓库不做假设性实现。Node 侧纵深防御（回环 Host + 严格同源 Origin）已落地。
+2. **bridge token 不实施（按文档声称，偏离方案）**：依据官方文档声称（见二.3，未实测），宿主守卫应覆盖 DNS rebinding 与凭据校验；风险与验证方法见限制 5。宿主运行时注入 `window.__DESKTOP_TOKEN__` 的机制未在源码内（由宿主 MCode runtime 注入），本仓库不做假设性实现。Node 侧纵深防御（回环 Host + 严格同源 Origin）已落地。
 3. **binaryPath 禁止 HTTP 改写**：用户若确需通过控制接口设置引擎路径，当前被拒（RCE 面取舍）。如后续有此需求，改为受控白名单路径再放开。
 4. **未做真机验收**：Sidecar 启动 → 录制/暂停 → 文件登记读取的真实链路需真实 biliup 二进制与直播流，本轮只做静态 + 单测级验证。
+5. **宿主端口守卫未在本会话探针实测**：bridge token 的不实施依据是官方文档声称（见二.3），未做运行时验证。可测方式：在宿主内启动 MiniApp 后，无凭据 `GET /__mavis/` 应返回 401、带宿主凭据应返回 204；若不符，需补回 bridge token 或强化 Node 侧鉴权（当前 Origin 缺失时 `isLoopbackControl` 放行，仅靠回环 Host 一道闸）。
 
 ## 六、下一步
 
