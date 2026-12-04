@@ -120,9 +120,13 @@ function registerOpenedFiles(payload: { handlerId: string; files: unknown }) {
   } catch {
     // 隐私模式下 sessionStorage 不可用时忽略，跳转本身不依赖它
   }
+  const token = window.__DESKTOP_TOKEN__
   void fetch('/_miniapp/opened-file', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(token ? { 'X-Desktop-Token': token } : {}),
+    },
     body: JSON.stringify(payload),
   }).catch(() => {})
   window.location.hash = '#/recordings'

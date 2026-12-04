@@ -4,11 +4,15 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { createReadStream, statSync, existsSync } from 'node:fs';
+import { createReadStream, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname, normalize, isAbsolute } from 'node:path';
 
 // opened-file token 映射有效期：10 分钟。过期即 404；dispose() 立即清空。
 const OPENED_FILE_TTL_MS = 10 * 60 * 1000;
+// 与 miniapp.json fileHandlers.extensions 对齐的白名单（BUG-02：拒绝任意扩展名）。
+const OPENED_FILE_EXTS = new Set(['.flv', '.mp4', '.mkv', '.webm', '.xml']);
+// 回环 Host 白名单：控制接口只允许从本机回环访问（纵深防御，宿主守卫之上的第二道闸）。
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -66,9 +70,18 @@ export function createProxy(deps) {
       const p = f.path;
       // 只接受绝对路径；相对路径/空串一律跳过（纵深防御，杜绝任意路径读取）。
       if (typeof p !== 'string' || !p || !isAbsolute(p)) continue;
+      // realpath + isFile：拒绝符号链接越界与非普通文件。
+      let real = p;
+      try {
+        real = realpathSync(p);
+        if (!statSync(real).isFile()) continue;
+      } catch { continue; }
+      // 扩展名白名单必须在 realpath 之后判定，否则符号链接（clip.mp4 → secret.txt）
+      // 可用白名单后缀绕过，读取任意文件（BUG-02）。
+      const ext = (extname(real) || f.extension || '').toLowerCase();
+      if (!OPENED_FILE_EXTS.has(ext)) continue;
       const token = randomBytes(32).toString('hex');
-      const ext = typeof f.extension === 'string' ? f.extension : (extname(p) || '');
-      openedFiles.set(token, { path: p, ext, expiresAt: clock() + OPENED_FILE_TTL_MS });
+      openedFiles.set(token, { path: real, ext, expiresAt: clock() + OPENED_FILE_TTL_MS });
       tokens.push(token);
     }
     return tokens;
@@ -79,6 +92,11 @@ export function createProxy(deps) {
     const entry = openedFiles.get(id);
     if (!entry) return null;
     if (entry.expiresAt <= clock()) { openedFiles.delete(id); return null; }
+    // 读取时复核 realpath：登记后若被替换为符号链接/非普通文件则拒绝（BUG-02）。
+    try {
+      if (!OPENED_FILE_EXTS.has(extname(entry.path).toLowerCase())) return null;
+      if (realpathSync(entry.path) !== entry.path || !statSync(entry.path).isFile()) return null;
+    } catch { return null; }
     return entry;
   }
 
@@ -130,8 +148,30 @@ export function createProxy(deps) {
     createReadStream(file).pipe(res);
   }
 
+  // 控制接口纵深防御（BUG-02/03）：宿主守卫之外再校验回环 Host + 同源 Origin。
+  // 宿主运行时已对所有 node:http 服务装请求守卫（/__mavis/ 401/204 探测），
+  // 本层只做不依赖宿主的第二道闸；不引入前端无法提供的 bridge token（会破坏功能）。
+  function isLoopbackControl(req) {
+    const rawHost = (req.headers.host || '').toLowerCase();
+    const host = rawHost.replace(/:\d+$/, '');
+    if (!LOOPBACK_HOSTS.has(host)) return false;
+    const origin = req.headers.origin;
+    if (origin === undefined) return true; // 原生进程/宿主注入不带 Origin，放行
+    try {
+      const u = new URL(origin);
+      // 严格同源：host（含端口）必须与请求的 Host 完全一致，
+      // 否则本机任意端口页面都能改写 connection-config 造成 Cookie 外泄。
+      return u.host.toLowerCase() === rawHost && ['http:', 'https:'].includes(u.protocol);
+    } catch { return false; }
+  }
+
   // ---- 控制接口 /_miniapp/* ----
   function handleControl(req, res, pathname, url) {
+    // 写操作与文件登记必须过回环校验；GET 状态类保持可读（前端 loadRuntimeStatus 依赖）。
+    const isWrite = req.method !== 'GET' || pathname === '/_miniapp/opened-file';
+    if (isWrite && !isLoopbackControl(req)) {
+      return json(res, 403, { error: 'forbidden: loopback host/origin required' });
+    }
     if (pathname === '/_miniapp/runtime-status' && req.method === 'GET') {
       return json(res, 200, getConnection()?.status || { mode: 'unknown', ready: false });
     }

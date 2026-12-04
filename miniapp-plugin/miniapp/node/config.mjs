@@ -17,17 +17,39 @@ const DEFAULT_CONFIG = Object.freeze({
   },
 });
 
-// 写盘时存在的敏感字段（磁盘上明文，权限 0600；对外 GET 只暴露 has*）。
 const SECRET_FIELDS = ['desktopToken', 'remote.appPassword', 'remote.token'];
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+// remote.baseUrl 的 SSRF 拦截：链路本地（含云元数据 169.254.0.0/16）一律拒绝。
+// 127.0.0.1 是模式 B「本机常驻服务」的合法目标，不拦。
+function isForbiddenRemoteBase(base) {
+  if (typeof base !== 'string' || !base) return false;
+  try {
+    const u = new URL(base);
+    if (!['http:', 'https:'].includes(u.protocol)) return true;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (/^169\.254\./.test(h)) return true;
+    if (/^metadata\.google\.(internal|com)$/.test(h) || h.endsWith('.metadata.google.internal')) return true;
+    if (/^metadata\.azure\.com$/.test(h)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+// 只接受 DEFAULT_CONFIG 声明过的字段；拒绝原型污染键与未知字段（BUG-03）。
 function merge(base, patch) {
   const out = clone(base);
-  for (const [k, v] of Object.entries(patch || {})) {
-    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object') {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return out;
+  for (const [k, v] of Object.entries(patch)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    if (!Object.prototype.hasOwnProperty.call(base, k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v) &&
+        out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
       out[k] = merge(out[k], v);
     } else if (v !== undefined) {
       out[k] = v;
@@ -46,7 +68,6 @@ export function createConfigStore(dataDir) {
       cache = merge(DEFAULT_CONFIG, parsed);
     }
   } catch {
-    // 配置损坏时回退默认值，不抛出（start 门禁不受影响）。
     cache = clone(DEFAULT_CONFIG);
   }
   cache = merge(DEFAULT_CONFIG, cache);
@@ -55,15 +76,12 @@ export function createConfigStore(dataDir) {
     try {
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify(cache, null, 2), 'utf8');
-      // Unix 0600；Windows 忽略 chmod（ACL 由宿主 dataDir 负责）。
       try { chmodSync(file, 0o600); } catch { /* no-op on Windows */ }
     } catch {
-      // 持久化失败不致命，返回 false 供上层提示。
       return false;
     }
     return true;
   }
-  // 首次启动落盘一次，确保文件存在且权限收紧。
   if (!existsSync(file)) persist();
 
   return {
@@ -81,12 +99,17 @@ export function createConfigStore(dataDir) {
       }
       return view;
     },
-    // 仅供 Node 内部使用（注入请求头/拉起子进程），不对外暴露。
     secrets() {
       return clone(cache);
     },
     update(patch) {
-      cache = merge(cache, patch);
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false;
+      if (patch.remote && typeof patch.remote === 'object' &&
+          isForbiddenRemoteBase(patch.remote.baseUrl)) return false;
+      const safe = { ...patch };
+      delete safe.binaryPath;
+      delete safe.cliPath;
+      cache = merge(cache, safe);
       return persist();
     },
     raw() {

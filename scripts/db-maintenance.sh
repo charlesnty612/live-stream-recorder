@@ -102,6 +102,17 @@ EOF
       exit 0
     fi
     mkdir -p "$DATA_DIR"
+    # BUG-10：覆写前把目标目录既有 sqlite3*（含残留 -wal/-shm）移入带时间戳的回滚备份，
+    # 避免失败升级遗留的 WAL 在重启后重放到旧主库造成永久损坏。
+    rollbackup="${DATA_DIR}.pre-restore-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p "$rollbackup"
+    moved=0
+    for f in "$DATA_DIR"/*.sqlite3*; do
+      [[ -f "$f" ]] || continue
+      mv "$f" "$rollbackup/"
+      moved=$((moved + 1))
+    done
+    [[ $moved -gt 0 ]] && echo "==> 目标目录既有 $moved 个库文件已移入 $rollbackup"
     for f in "${SNAPSHOT_DIR}"/*.sqlite3*; do
       [[ -f "$f" ]] || continue
       case "$(basename "$f")" in SHA256SUMS) continue;; esac

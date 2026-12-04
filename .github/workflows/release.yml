@@ -58,7 +58,7 @@ jobs:
       - name: Checkout sources
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.sha }}
+          ref: ${{ steps.release.outputs.sha }}
       - name: Install stable toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Verify root Cargo.lock is in sync

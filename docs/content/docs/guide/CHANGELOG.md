@@ -77,6 +77,12 @@ top = false
 - 🔧抖音弹幕 PushFrame、gzip、Response 解码失败改为显式错误；损坏的聊天消息跳过并告警，重复解码错误限频告警。
 - ⚠️主播的「ffmpeg参数」（`opt_args`）重新生效：用 ffmpeg 录制时和 1.0.7 一样作为输出参数传给 ffmpeg（加在输出文件名之前）；其它下载插件不使用，只在日志里提示。以前填过、一直没起作用的参数升级后会开始生效，请检查。
 - ⚠️「ffmpeg参数」能让 ffmpeg 往任意路径写文件，现在和处理器里的 run 命令一样只有超级管理员能查看和修改，其他角色保存主播时保持原值。Fleet 里设了 ffmpeg 参数的房间只派给加入时带了 `--allow-hooks`（或启用「本机」时勾选「允许钩子」）的节点。已经派到不允许钩子的节点上的这类房间，节点升级后会被节点移除、停止录制，控制面显示为失败并给出原因；要继续录制，请把房间改派到允许钩子的节点、让节点带 `--allow-hooks` 重新加入（「本机」重新启用时勾选「允许钩子」），或者清空这些房间的 ffmpeg 参数。
+- 🔧 [Batch 0 / BUG-01] Sidecar 不再向引擎 argv 注入不存在的 `--desktop-token`（该参数会让 clap 以 exit 2 退出、Sidecar 模式完全不可用），令牌仅经 `AMOEBA_DESKTOP_TOKEN` 环境变量注入；启动日志不再打印含令牌的命令行。
+- 🔧 [Batch 0 / BUG-02] `opened-file` 扩展名白名单改在 `realpath` 之后判定，并复核读取时真实路径，堵住「clip.mp4 → secret.txt」符号链接绕过白名单读取任意文件；控制接口增加回环 Host + 严格同源 Origin（含端口）纵深校验。
+- 🔧 [Batch 0 / BUG-03] 配置合并改为字段白名单并拒绝 `__proto__`/`constructor`/`prototype`；禁止经控制接口改写 `binaryPath`（RCE 面），拒绝 `remote.baseUrl` 指向 169.254 元数据段（SSRF）。说明：原 `merge()` 的 `__proto__` 赋值只改配置对象自身原型，且所有出口 `clone` 后不可外部观测，实际危害有限；本次收紧为零容忍。
+- 🔧 [Batch 0 / BUG-10] 数据库恢复在覆写前把目标目录既有 `*.sqlite3*`（含残留 `-wal`/`-shm`）移入带时间戳的回滚备份，避免失败升级遗留 WAL 重放到旧主库造成损坏。
+- 🔧 [Batch 0 / BUG-11] 发布工作流 `prepare` job 的 checkout 改用 `steps.release.outputs.sha`，修复自引用 `needs.prepare.outputs.sha` 恒空导致补发历史 tag 时检出错误分支。
+- 💡 [Batch 0] 新增 `npm/tests/miniapp-batch0.test.cjs` 回归套件（10 项），覆盖以上 5 个 P0 缺陷；反向突变验证基线 9 红/1 通过（唯一基线通过项为「白名单内扩展名签发 token」正向测试）、恢复后 10 绿。
 
 ## 1.2.1
 **Full Changelog**:[v1.2.0...v1.2.1](https://github.com/biliup/biliup/compare/v1.2.0...v1.2.1)

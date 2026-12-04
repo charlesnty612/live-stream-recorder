@@ -161,8 +161,7 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
     env.AMOEBA_DESKTOP_TOKEN = token;
     if (configStore.raw().ffmpegPath) env.AMOEBA_FFMPEG_PATH = configStore.raw().ffmpegPath;
     if (configStore.raw().renderToolsDir) env.AMOEBA_RENDER_TOOLS_DIR = configStore.raw().renderToolsDir;
-    // 若 master 二进制支持 --desktop-token 则显式传（Phase 0 之后由环境变量注入）。
-    if (cap.stdinEof) args.push('--desktop-token', token);
+    // 令牌只经 env.AMOEBA_DESKTOP_TOKEN 注入，biliup server 无 --desktop-token 参数。
 
     const isWin = process.platform === 'win32';
     try {
@@ -190,7 +189,7 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
       if (!closing) update({ ready: false, pid: null, lastError: 'engine exited code=' + code + ' sig=' + (sig || '') });
       child = null; childPid = null;
     });
-    log('info', 'spawned engine pid=' + childPid + ' args=' + args.join(' '));
+    log('info', 'spawned engine pid=' + childPid + ' port=' + port + ' mode=sidecar');
     startPolling();
   }
 
