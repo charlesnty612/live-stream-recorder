@@ -204,11 +204,25 @@ impl LivePlugin for WechatChannels {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| request.name.clone());
 
+        // BUG-04：探测客户端逐跳复核重定向目标，防止白名单域名 302 跳转至内网/元数据地址。
+        let probe_client = reqwest::Client::builder()
+            .connect_timeout(PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 {
+                    attempt.error("微信视频号直播流重定向次数过多")
+                } else if !oneshot_stream_url_allowed(attempt.url().as_str()) {
+                    attempt.error("微信视频号直播流重定向到了非白名单目标")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .unwrap_or_else(|_| request.client.clone());
+
         // 只取 1 字节探测流是否仍可拉，避免把整段直播拉下来。
         let response = tokio::time::timeout(
             PROBE_TIMEOUT,
-            request
-                .client
+            probe_client
                 .get(stream_url.as_str())
                 .header(RANGE, "bytes=0-0")
                 .header(USER_AGENT, CHROME_USER_AGENT)
