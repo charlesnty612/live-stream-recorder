@@ -587,7 +587,7 @@ pub async fn upload(
 
         // 在开始上传前检查是否有其他进程正在等待限流恢复
         {
-            let lock = upload_lock.lock().unwrap();
+            let lock = upload_lock.lock().unwrap_or_else(|e| e.into_inner());
             if lock.is_locked() {
                 return Err(AppError::Custom(format!(
                     "另一个使用该账号 ({}) 的上传进程正在等待限流恢复，请稍后重试。\n\
@@ -618,10 +618,10 @@ pub async fn upload(
                 5,
                 Some(move |e: &Kind| {
                     if matches!(e, Kind::RateLimit { .. }) {
-                        let mut acquired = lock_acquired_clone.lock().unwrap();
+                        let mut acquired = lock_acquired_clone.lock().unwrap_or_else(|e| e.into_inner());
                         if !*acquired {
                             // 第一次遇到限流错误，尝试获取锁
-                            let mut lock = upload_lock_clone.lock().unwrap();
+                            let mut lock = upload_lock_clone.lock().unwrap_or_else(|e| e.into_inner());
                             match lock.try_acquire() {
                                 Ok(true) => {
                                     info!("检测到限流，成功获取上传锁，将进行重试");
@@ -651,8 +651,8 @@ pub async fn upload(
         };
 
         // 上传成功后释放锁
-        if *lock_acquired.lock().unwrap() {
-            let mut lock = upload_lock.lock().unwrap();
+        if *lock_acquired.lock().unwrap_or_else(|e| e.into_inner()) {
+            let mut lock = upload_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = lock.release();
         }
         //Progress bar

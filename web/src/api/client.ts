@@ -7,6 +7,7 @@ import {
   isHostGuardUnauthorized,
 } from './desktop-token'
 import { resolveSafeNext } from '@/lib/safe-next'
+import { resetAuth } from '@/composables/useAuth'
 
 export const API_BASE = import.meta.env.VITE_API_BASE ?? ''
 
@@ -72,8 +73,23 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       throw new ApiError(401, '桌面服务令牌无效，请重启客户端', 'desktop-token')
     }
     // ③ 模式 B 远端 --auth 401——正常跳登录
+    // BUG-23：跳登录前清空身份缓存，否则后退会绕过守卫、换账号还残留旧身份。
+    resetAuth()
     redirectToLogin()
-    throw new ApiError(401, '登录已失效', 'session')
+    // BUG-22：401 也要透出后端原文（例如「密码错误」「账号被锁定」），
+    // 一律替换成「登录已失效」会让用户看不出真实原因。
+    const detail = await res
+      .clone()
+      .text()
+      .catch(() => '')
+    let message = detail.trim()
+    try {
+      const json = JSON.parse(detail)
+      message = json.message ?? json.error ?? message
+    } catch {
+      // 纯文本原样使用
+    }
+    throw new ApiError(401, message || '登录已失效', 'session')
   }
 
   if (!res.ok) {

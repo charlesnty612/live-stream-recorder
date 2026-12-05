@@ -115,10 +115,13 @@
 | `cargo test -p biliup-cli --locked --lib` | **1438 passed / 2 failed / 11 ignored**，205.62s |
 | `cargo test -p biliup --locked --lib` | **335 passed / 0 failed / 8 ignored**，4.19s |
 | `node scripts/gates.mjs --full` | **通过 14/14，失败 0** |
+| `cargo test --workspace --locked`（提交后补跑，覆盖各 crate 的 tests/ 集成目标） | biliup 335/0 + 集成 target 1/0 + biliup-cli **1436 passed / 4 failed / 11 ignored**，238.87s |
 
 2 个失败 = `external_emoji_font_is_streamed_from_the_preview_font_route`（404≠200）与 `external_emoji_font_has_a_valid_sfnt_header`（test font bundle），均为基线 worktree 2 次跑均红的既有失败，与本批无关。
 
 前两轮曾出现的 `fleet::handback_actions::*`（30s Elapsed）与 `editor::tests::project_listing_*`（90s 读取超时）本轮未复现，仍按负载敏感 flaky 记录，不宣称已修。
+
+workspace 口径的 4 个失败 = 基线既有 `external_emoji_font_*` ×2 + 已定性的负载敏感 flaky `fleet::handback_actions::*`（30s Elapsed）与 `editor::tests::project_listing_*`（90s 读取超时），与 Batch 3 记录的同一组一致；本批新增的锁测试在全量并行下通过。
 
 本轮自查发现并修正的自身错误（留痕）：
 

@@ -1,5 +1,9 @@
 import { API_BASE, ApiError, del, get, post, put } from './client'
-import { desktopTokenHeaders, isDesktopTokenUnauthorized } from './desktop-token'
+import {
+  desktopTokenHeaders,
+  isDesktopTokenUnauthorized,
+  isHostGuardUnauthorized,
+} from './desktop-token'
 
 /** 源方式：跟随录制（跟着录制作业走）或独立拉流（自己解析直链，不录制也推）。 */
 export type SourceMode = 'follow_recording' | 'standalone'
@@ -104,7 +108,12 @@ export async function getRelayLog(id: number): Promise<string> {
     // N10：这里直接 fetch，绕过了 client.ts 的 401 处理，来源标记要自己补上，
     // 免得调用方把桌面令牌失效当成账号会话过期。
     if (res.status === 401) {
-      const authSource = isDesktopTokenUnauthorized(res) ? 'desktop-token' : 'session'
+      // BUG-45：宿主端口守卫 401 既不是桌面令牌也不是账号会话，要单独分流。
+      const authSource = isHostGuardUnauthorized(res)
+        ? 'host-expired'
+        : isDesktopTokenUnauthorized(res)
+          ? 'desktop-token'
+          : 'session'
       throw new ApiError(401, reason || '登录已失效', authSource)
     }
     throw new ApiError(res.status, reason || `HTTP ${res.status}`)

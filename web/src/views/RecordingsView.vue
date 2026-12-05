@@ -26,6 +26,7 @@ import {
   getSessionDetail,
   listSessions,
   recordingFileUrl,
+  recordingFileUrlWithTicket,
   revealRecording,
 } from '@/api/sessions'
 import { listStreamers } from '@/api/streamers'
@@ -34,9 +35,36 @@ import { formatBytes, formatDateTime, formatDuration } from '@/lib/format'
 import { get } from '@/api/client'
 import { getDanmakuDensity } from '@/api/sessions'
 import { isMiniApp } from '@/lib/runtime-bridge'
+import { hasDesktopToken } from '@/api/desktop-token'
 
 const message = useMessage()
 const miniappMode = isMiniApp()
+
+/**
+ * BUG-19：桌面令牌直连时原生 <a> 带不了 X-Desktop-Token，直连 /static/ 必 401。
+ * 有令牌就先换一次性票据，再用带票地址导航；换票失败要显式告知，
+ * 不能静默跳到一个注定 401 的地址。
+ */
+async function onDownload(seg: SegmentView, event: Event) {
+  if (!hasDesktopToken()) return
+  event.preventDefault()
+  try {
+    const url = await recordingFileUrlWithTicket(seg.file_name)
+    // await 之后用户激活的窗口已经过期，window.open 会被内嵌 WebView 的弹窗拦截
+    // 直接吞掉（表现为「点了没反应」且无报错）。改用一个带 download 的 <a> 点击，
+    // 不依赖弹窗许可。
+    const link = document.createElement('a')
+    link.href = url
+    link.download = seg.file_name
+    link.rel = 'noopener'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } catch (e) {
+    const text = e instanceof Error ? e.message : '获取下载票据失败'
+    message.error(text)
+  }
+}
 const remoteMode = ref(false)
 const compactMode = ref(false)
 const agentLoading = ref(false)
@@ -68,7 +96,11 @@ const pageStats = computed(() => {
   return { duration, bytes, recording }
 })
 
+// BUG-41：连续翻页/改筛选时，先发的响应可能后到并覆盖新结果，用递增序号丢弃过期响应。
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
@@ -78,12 +110,14 @@ async function load() {
       streamer_id: streamerId.value || undefined,
       q: keyword.value || undefined,
     })
+    if (seq !== loadSeq) return
     items.value = res.items
     total.value = res.total
   } catch (e) {
+    if (seq !== loadSeq) return
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -91,8 +125,10 @@ let searchTimer: number | undefined
 watch(keyword, () => {
   if (searchTimer) window.clearTimeout(searchTimer)
   searchTimer = window.setTimeout(() => {
-    page.value = 1
-    load()
+    // BUG-41：只有不在第 1 页时才改页码——watch(page) 自己会 load()，
+    // 这里再 load() 就是一次筛选发两个请求。
+    if (page.value !== 1) page.value = 1
+    else load()
   }, 380)
 })
 
@@ -107,22 +143,30 @@ onBeforeUnmount(() => {
 })
 
 watch(streamerId, () => {
-  page.value = 1
-  load()
+  // 同上：改页码由 watch(page) 触发，避免一次操作两个请求。
+  if (page.value !== 1) page.value = 1
+  else load()
 })
 
 watch(page, () => load())
 
+// BUG-41：连续点开不同场次时，先发的响应可能后到并覆盖后点的内容。
+let detailSeq = 0
+
 async function openDetail(session: SessionSummary) {
+  const seq = ++detailSeq
   drawerOpen.value = true
   detailLoading.value = true
   detail.value = null
   try {
-    detail.value = await getSessionDetail(session.id)
+    const loaded = await getSessionDetail(session.id)
+    if (seq !== detailSeq) return
+    detail.value = loaded
   } catch (e) {
+    if (seq !== detailSeq) return
     message.error(e instanceof Error ? e.message : '读取场次详情失败')
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -351,6 +395,7 @@ onMounted(async () => {
                   :target="miniappMode ? undefined : '_blank'"
                   :download="miniappMode ? seg.file_name : undefined"
                   rel="noopener"
+                  @click="onDownload(seg, $event)"
                 >
                   <template #icon><n-icon><DownloadOutline /></n-icon></template>
                   下载

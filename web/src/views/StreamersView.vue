@@ -102,10 +102,18 @@ function updateViewport() {
 
 let loadInFlight = false
 let unmounted = false
+/// BUG-42：在途期间被写操作要求刷新时置位，finally 里补发一次。
+let pendingRefresh = false
 
 async function load(silent = false) {
   // 慢请求下的在途守卫，避免并发轮询乱序覆盖；卸载后不再发请求。
-  if (unmounted || loadInFlight) return
+  if (unmounted) return
+  if (loadInFlight) {
+    // BUG-42：轮询在途时写操作后的主动刷新不能直接丢——否则界面要等到下一轮
+    // 轮询（10 秒）才更新。记一个待刷新标记，由在途那次的 finally 补发。
+    if (!silent) pendingRefresh = true
+    return
+  }
   loadInFlight = true
   if (!silent) loading.value = streamers.value.length === 0
   else refreshing.value = true
@@ -120,6 +128,11 @@ async function load(silent = false) {
     loadInFlight = false
     loading.value = false
     refreshing.value = false
+    // BUG-42：在途期间被丢弃的写后刷新，在这里补发一次最新拉取。
+    if (pendingRefresh && !unmounted) {
+      pendingRefresh = false
+      void load(true)
+    }
   }
 }
 
@@ -175,6 +188,8 @@ onMounted(async () => {
   updateViewport()
   window.addEventListener('resize', updateViewport)
   await load()
+  // BUG-40：首屏请求返回前可能已被卸载；此时再注册定时器/监听器会永久泄漏。
+  if (unmounted) return
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible') load(true)
   }, 10_000)

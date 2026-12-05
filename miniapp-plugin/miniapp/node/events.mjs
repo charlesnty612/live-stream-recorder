@@ -76,8 +76,9 @@ export function createEventHub(fetchImpl, logFn) {
     try {
       const { base, headers } = targetResolver();
       if (!base) return;
+      // BUG-21：后端 ListQuery 是 deny_unknown_fields，只认 limit；带 ?after= 会直接 400，
+      // 之后每次轮询都失败、通知永不触发。增量去重交给下面的 seenIds（有界）。
       const url = new URL('/v1/activity-events', base);
-      if (lastEventId != null) url.searchParams.set('after', String(lastEventId));
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 5000);
       let data;

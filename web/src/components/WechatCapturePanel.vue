@@ -62,7 +62,11 @@ function onRemarkInput(stream: CapturedStream, value: string) {
   editedIds.add(stream.id)
 }
 
+// BUG-40：组件卸载标志。await 之后必须复查，避免给已卸载组件注册定时器/监听器。
+let unmounted = false
+
 function startPolling() {
+  if (unmounted) return
   if (pollTimer !== undefined) return
   pollTimer = window.setInterval(() => {
     if (document.visibilityState !== 'visible') return
@@ -81,6 +85,8 @@ async function refreshStatus(silent = false) {
   loadingStatus.value = true
   try {
     const next = await fetchStatus()
+    // BUG-40：首屏 await 之前就可能已被卸载；卸载后再注册定时器会永久泄漏。
+    if (unmounted) return
     status.value = next
     available.value = Boolean(next?.available)
     if (available.value) startPolling()
@@ -193,6 +199,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   stopPolling()
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })

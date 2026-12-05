@@ -348,7 +348,7 @@ impl DouyuCookieKeeper {
         Ok(())
     }
     pub fn start(self: &Arc<Self>) {
-        let mut slot = self.lifecycle.lock().unwrap();
+        let mut slot = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|(_, task)| !task.is_finished()) {
             return;
         }
@@ -369,7 +369,7 @@ impl DouyuCookieKeeper {
     /// Abort promptly, including in-flight HTTP, so cloned services do not keep
     /// the keeper alive after shutdown. The durable lease expires on recovery.
     pub fn stop(&self) {
-        if let Some((cancel, task)) = self.lifecycle.lock().unwrap().take() {
+        if let Some((cancel, task)) = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner()).take() {
             cancel.cancel();
             task.abort();
         }
@@ -407,13 +407,13 @@ impl DouyuCookieKeeper {
         };
         config.douyu_cookie = (!source.cookie.is_empty()).then(|| source.cookie.clone());
         let hash = source.hash();
-        if self.retired.read().unwrap().contains(&hash) {
+        if self.retired.read().unwrap_or_else(|e| e.into_inner()).contains(&hash) {
             config.douyu_cookie = None;
             config.douyu_ltp0 = None;
             config.douyu_refresh_device_id = None;
             return;
         }
-        let cache = self.cache.read().unwrap();
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         let Some(row) = cache.get(&hash) else {
             return;
         };
@@ -450,7 +450,7 @@ impl DouyuCookieKeeper {
         }
         for (_, (scope, source)) in groups {
             let row = self.ensure(&source).await?;
-            let validation_needed = !self.validated.lock().unwrap().contains(&source.hash())
+            let validation_needed = !self.validated.lock().unwrap_or_else(|e| e.into_inner()).contains(&source.hash())
                 || row.periodic_validation_due(unix_now());
             if validation_needed || (source.enabled && source.renewable() && row.due(unix_now())) {
                 self.work(scope, &source, false).await?;
@@ -481,7 +481,7 @@ impl DouyuCookieKeeper {
             return Ok(());
         };
         let observed = self.ensure(source).await?;
-        let startup_validation = !self.validated.lock().unwrap().contains(&hash);
+        let startup_validation = !self.validated.lock().unwrap_or_else(|e| e.into_inner()).contains(&hash);
         let validation_requested = startup_validation || observed.periodic_validation_due(now);
         let Some(mut row) = self
             .claim(
@@ -501,7 +501,7 @@ impl DouyuCookieKeeper {
             .unwrap()
             .insert(hash.clone(), row.clone());
         let validate_needed =
-            !self.validated.lock().unwrap().contains(&hash) || row.periodic_validation_due(now);
+            !self.validated.lock().unwrap_or_else(|e| e.into_inner()).contains(&hash) || row.periodic_validation_due(now);
         let outcome = tokio::time::timeout(
             EXCHANGE_TIMEOUT,
             self.exchange(&mut row, source, manual, validate_needed, now),
@@ -519,11 +519,11 @@ impl DouyuCookieKeeper {
                 Ok(true) => {
                     row.lease_token = None;
                     row.lease_until = None;
-                    self.cache.write().unwrap().insert(hash.clone(), row);
-                    self.validated.lock().unwrap().insert(hash);
+                    self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash.clone(), row);
+                    self.validated.lock().unwrap_or_else(|e| e.into_inner()).insert(hash);
                 }
                 Ok(false) => {
-                    self.cache.write().unwrap().remove(&hash);
+                    self.cache.write().unwrap_or_else(|e| e.into_inner()).remove(&hash);
                 }
                 Err(error) => {
                     self.memory_backoff
@@ -539,14 +539,14 @@ impl DouyuCookieKeeper {
                     visible.last_error = Some("续期状态尚未保存，正在重试保存".into());
                     visible.lease_token = None;
                     visible.lease_until = None;
-                    self.cache.write().unwrap().insert(hash, visible);
+                    self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash, visible);
                     return Err(error);
                 }
             }
         } else {
             self.release(&hash, row.lease_token.as_deref().unwrap_or_default())
                 .await?;
-            self.cache.write().unwrap().remove(&hash);
+            self.cache.write().unwrap_or_else(|e| e.into_inner()).remove(&hash);
         }
         Ok(())
     }
@@ -634,13 +634,13 @@ impl DouyuCookieKeeper {
     }
     async fn ensure(&self, source: &Source) -> Result<Row, KeeperError> {
         let hash = source.hash();
-        if self.pending.lock().unwrap().contains_key(&hash)
-            && let Some(row) = self.cache.read().unwrap().get(&hash).cloned()
+        if self.pending.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&hash)
+            && let Some(row) = self.cache.read().unwrap_or_else(|e| e.into_inner()).get(&hash).cloned()
         {
             return Ok(row);
         }
         if let Some(row) = self.read(&hash).await? {
-            self.cache.write().unwrap().insert(hash, row.clone());
+            self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash, row.clone());
             return Ok(row);
         }
         let initial = Row::new(source, unix_now());
@@ -649,7 +649,7 @@ impl DouyuCookieKeeper {
             .bind(&initial.login_state).bind(&initial.refresh_state).bind(initial.next_refresh_at).bind(initial.updated_at)
             .execute(&self.pool).await?;
         let row = self.read(&hash).await?.ok_or(KeeperError::NotFound)?;
-        self.cache.write().unwrap().insert(hash, row.clone());
+        self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash, row.clone());
         Ok(row)
     }
     async fn read(&self, hash: &str) -> Result<Option<Row>, KeeperError> {
@@ -687,7 +687,7 @@ impl DouyuCookieKeeper {
         };
         if result.rows_affected() == 0 {
             if let Some(row) = self.read(hash).await? {
-                self.cache.write().unwrap().insert(hash.into(), row);
+                self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash.into(), row);
             }
             return Ok(None);
         }
@@ -711,8 +711,8 @@ impl DouyuCookieKeeper {
     ) -> Result<(), KeeperError> {
         let active: HashSet<String> = sources.iter().map(|(_, source)| source.hash()).collect();
         {
-            let mut cache = self.cache.write().unwrap();
-            let mut retired = self.retired.write().unwrap();
+            let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+            let mut retired = self.retired.write().unwrap_or_else(|e| e.into_inner());
             for hash in cache.keys().filter(|hash| !active.contains(*hash)) {
                 retired.insert(hash.clone());
             }
@@ -735,7 +735,7 @@ impl DouyuCookieKeeper {
             .retain(|hash| active.contains(hash));
         let now = unix_now();
         {
-            let mut last = self.last_prune.lock().unwrap();
+            let mut last = self.last_prune.lock().unwrap_or_else(|e| e.into_inner());
             if *last <= now && now - *last < PRUNE_INTERVAL {
                 return Ok(());
             }
@@ -770,21 +770,21 @@ impl DouyuCookieKeeper {
             .collect();
         for (hash, mut row) in pending {
             if let Ok(saved) = self.finish(&row).await {
-                self.pending.lock().unwrap().remove(&hash);
-                self.memory_backoff.lock().unwrap().remove(&hash);
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash);
+                self.memory_backoff.lock().unwrap_or_else(|e| e.into_inner()).remove(&hash);
                 if saved {
                     row.lease_token = None;
                     row.lease_until = None;
-                    self.cache.write().unwrap().insert(hash.clone(), row);
-                    self.validated.lock().unwrap().insert(hash);
+                    self.cache.write().unwrap_or_else(|e| e.into_inner()).insert(hash.clone(), row);
+                    self.validated.lock().unwrap_or_else(|e| e.into_inner()).insert(hash);
                 } else {
-                    self.cache.write().unwrap().remove(&hash);
+                    self.cache.write().unwrap_or_else(|e| e.into_inner()).remove(&hash);
                 }
             }
         }
     }
     async fn source_for_scope(&self, scope: Option<i64>) -> Result<Source, KeeperError> {
-        let mut config = self.config.read().unwrap().clone();
+        let mut config = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(id) = scope {
             let patch = sqlx::query_scalar::<_, Option<String>>(
                 "SELECT \"override\" FROM livestreamers WHERE id=?",
@@ -802,7 +802,7 @@ impl DouyuCookieKeeper {
         Source::from_config(&config)
     }
     async fn sources(&self) -> Result<Vec<(Option<i64>, Source)>, KeeperError> {
-        let config = self.config.read().unwrap().clone();
+        let config = self.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         let mut sources = Vec::new();
         if let Ok(source) = Source::from_config(&config) {
             sources.push((None, source));
@@ -844,7 +844,7 @@ impl DouyuCookieKeeper {
             RefreshState::Disabled
         } else if !source.renewable() {
             RefreshState::MissingCredentials
-        } else if self.in_flight.lock().unwrap().contains(&source.hash())
+        } else if self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).contains(&source.hash())
             || row.is_some_and(|r| r.lease_until.is_some_and(|at| at > unix_now()))
         {
             RefreshState::Refreshing
@@ -887,7 +887,7 @@ struct InFlightGuard<'a> {
 }
 impl<'a> InFlightGuard<'a> {
     fn acquire(set: &'a Mutex<HashSet<String>>, hash: &str) -> Option<Self> {
-        set.lock().unwrap().insert(hash.into()).then(|| Self {
+        set.lock().unwrap_or_else(|e| e.into_inner()).insert(hash.into()).then(|| Self {
             set,
             hash: hash.into(),
         })
@@ -895,7 +895,7 @@ impl<'a> InFlightGuard<'a> {
 }
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
-        self.set.lock().unwrap().remove(&self.hash);
+        self.set.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.hash);
     }
 }
 fn nonempty(value: Option<&str>) -> Option<&str> {

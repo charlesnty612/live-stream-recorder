@@ -4,12 +4,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { NButton, NCheckbox, NIcon, NInput, NSpin } from 'naive-ui'
 import { LockClosedOutline, PersonOutline, ShieldCheckmarkOutline } from '@vicons/ionicons5'
 import { adminExists, login, register } from '@/api/auth'
+import { useAuth } from '@/composables/useAuth'
 import { resolveSafeNext } from '@/lib/safe-next'
 import logo from '@/assets/logo.png'
 import art from '@/assets/login-art.jpg'
 
 const route = useRoute()
 const router = useRouter()
+const { loadMe } = useAuth()
 
 const checking = ref(true)
 const registerMode = ref(false)
@@ -44,6 +46,10 @@ async function submit() {
     return
   }
 
+  // BUG-22：<form @submit.prevent> 已经会处理回车；原来 <n-input> 又各绑了
+  // @keyup.enter，一次回车发两个请求，输错密码按两次计、加速触发登录锁。
+  // 这里再加一道在途锁，任何残留的重复触发都直接早退。
+  if (loading.value) return
   loading.value = true
   try {
     if (registerMode.value) {
@@ -51,6 +57,8 @@ async function submit() {
     } else {
       await login(username.value.trim(), password.value, remember.value)
     }
+    // BUG-23：换账号登录必须强制刷新 useAuth 的模块级缓存，否则侧边栏与守卫还在用旧身份。
+    await loadMe(true)
     await router.replace(nextPath.value)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '操作失败'
@@ -145,7 +153,6 @@ onMounted(async () => {
                 placeholder="请输入密码"
                 size="large"
                 :input-props="{ autocomplete: registerMode ? 'new-password' : 'current-password' }"
-                @keyup.enter="submit"
               >
                 <template #prefix><n-icon :size="16"><LockClosedOutline /></n-icon></template>
               </n-input>
@@ -160,7 +167,6 @@ onMounted(async () => {
                 placeholder="再输入一次"
                 size="large"
                 :input-props="{ autocomplete: 'new-password' }"
-                @keyup.enter="submit"
               >
                 <template #prefix><n-icon :size="16"><LockClosedOutline /></n-icon></template>
               </n-input>

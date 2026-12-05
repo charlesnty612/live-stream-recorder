@@ -133,7 +133,13 @@ interface RuntimeStatus {
   ready?: boolean
   pid?: number | null
   lastError?: string | null
-  cliPath?: string
+}
+
+/// BUG-20：持久化配置与运行时状态是两个接口，字段也不同——路径在
+/// /_miniapp/connection-config（Node 侧 configStore），runtime-status 只有模式与就绪信息。
+interface ConnectionConfig {
+  mode?: string
+  binaryPath?: string
   ffmpegPath?: string
 }
 
@@ -154,11 +160,14 @@ async function loadRuntimeStatus() {
   engineLoading.value = true
   engineError.value = ''
   try {
-    const status = await get<RuntimeStatus>('/_miniapp/runtime-status')
+    const [status, config] = await Promise.all([
+      get<RuntimeStatus>('/_miniapp/runtime-status'),
+      get<ConnectionConfig>('/_miniapp/connection-config'),
+    ])
     runtimeStatus.value = status
-    engineMode.value = status.mode === 'remote' ? 'remote' : 'sidecar'
-    engineCliPath.value = status.cliPath ?? ''
-    engineFfmpegPath.value = status.ffmpegPath ?? ''
+    engineMode.value = config.mode === 'remote' ? 'remote' : 'sidecar'
+    engineCliPath.value = config.binaryPath ?? ''
+    engineFfmpegPath.value = config.ffmpegPath ?? ''
     engineAvailable.value = true
   } catch (e) {
     runtimeStatus.value = null
@@ -173,12 +182,14 @@ async function saveConnectionConfig() {
   if (!isMiniApp()) return
   engineLoading.value = true
   try {
+    // BUG-20：binaryPath 不在这里提交。Node 侧 config.mjs 的 update() 会 delete safe.binaryPath
+    // （Batch 0 8844fc9 的 RCE 取舍：不让 HTTP 控制面改可执行路径），发了也会被静默丢弃，
+    // 而界面仍提示「已保存」就是在骗人。路径只能手改 miniapp-config.json。
     await put('/_miniapp/connection-config', {
       mode: engineMode.value,
-      cliPath: engineCliPath.value,
       ffmpegPath: engineFfmpegPath.value,
     })
-    message.success('引擎连接配置已保存，重启引擎后生效')
+    message.success('引擎连接配置已保存（引擎路径不在页面里改），重启引擎后生效')
     await loadRuntimeStatus()
   } catch (e) {
     message.error(errorMessage(e))
@@ -207,12 +218,45 @@ const diagnosticLoading = ref(false)
 const diagnosticError = ref('')
 const showDiagnostics = ref(false)
 
+interface DiagnosticLine {
+  ts?: string
+  level?: string
+  message?: string
+  fields?: string
+}
+
+function formatDiagnosticLine(line: DiagnosticLine): string {
+  const ts = typeof line?.ts === 'string' ? line.ts : ''
+  const level = typeof line?.level === 'string' ? line.level : 'info'
+  const message = typeof line?.message === 'string' ? line.message : ''
+  const fields = typeof line?.fields === 'string' && line.fields ? ' ' + line.fields : ''
+  return (ts ? ts + ' ' : '') + '[' + level + '] ' + message + fields
+}
+
+/// BUG-20：诊断面板读的是 Node 侧脱敏日志环（/_miniapp/diagnostics 返回
+/// { lines: [{ ts, level, message, fields }] }），runtime-status 只有 lastError。
+/// 非 MiniApp 环境没有这个接口，直接给出不可用提示，不发必然 404 的请求。
 async function loadDiagnostics() {
-  diagnosticLoading.value = true
   diagnosticError.value = ''
+  if (!isMiniApp()) {
+    diagnosticText.value = ''
+    diagnosticError.value = '诊断日志仅在 MiniApp 中可用'
+    return
+  }
+  diagnosticLoading.value = true
   try {
-    const status = await get<RuntimeStatus>('/_miniapp/runtime-status')
-    diagnosticText.value = status?.lastError ? '最近错误：' + status.lastError : '暂无最近错误记录'
+    const [diag, status] = await Promise.all([
+      get<{ lines?: DiagnosticLine[] }>('/_miniapp/diagnostics'),
+      get<RuntimeStatus>('/_miniapp/runtime-status').catch(() => null),
+    ])
+    const lines = Array.isArray(diag?.lines) ? diag.lines : []
+    if (lines.length) {
+      diagnosticText.value = lines.map(formatDiagnosticLine).join('\n')
+    } else if (status?.lastError) {
+      diagnosticText.value = '最近错误：' + status.lastError
+    } else {
+      diagnosticText.value = '暂无最近错误记录'
+    }
   } catch (e) {
     diagnosticError.value = errorMessage(e)
     diagnosticText.value = ''
@@ -289,7 +333,7 @@ onMounted(() => {
         <p class="page-sub">修改后立即作用于后续录制，正在录制的直播间会在下一段生效</p>
       </div>
       <div class="toolbar">
-        <n-button :disabled="loading" @click="load">重新读取</n-button>
+        <n-button :disabled="loading || saving" @click="load">重新读取</n-button>
         <n-button type="primary" :loading="saving" :disabled="loading || !raw" @click="save">
           <template #icon><n-icon><SaveOutline /></n-icon></template>
           保存设置
@@ -461,8 +505,17 @@ onMounted(() => {
             <n-select v-model:value="engineMode" :options="modeOptions" :disabled="!engineAvailable" />
           </label>
           <label class="field wide">
-            <span>biliup-cli 路径</span>
-            <n-input v-model:value="engineCliPath" placeholder="留空自动探测 PATH" :disabled="!engineAvailable" />
+            <span>biliup-cli 路径（只读）</span>
+            <n-input
+              :value="engineCliPath"
+              readonly
+              placeholder="留空自动探测 PATH"
+              :disabled="!engineAvailable"
+            />
+            <small class="inline-hint">
+              引擎路径不在页面里改：控制接口按 RCE 取舍拒绝改写可执行路径（发了也会被丢弃）。
+              要换二进制请直接编辑数据目录下的 <code>miniapp-config.json</code> 的 <code>binaryPath</code> 字段。
+            </small>
           </label>
           <label class="field wide">
             <span>FFmpeg 路径（Sidecar）</span>

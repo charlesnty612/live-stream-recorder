@@ -138,10 +138,18 @@ function videoModeLabel(mode: VideoMode) {
 
 let loadInFlight = false
 let unmounted = false
+/// BUG-42：在途期间被写操作要求刷新时置位，finally 里补发一次。
+let pendingRefresh = false
 
 async function load(silent = false) {
   // 慢请求下的在途守卫，避免并发轮询乱序覆盖；卸载后不再发请求。
-  if (unmounted || loadInFlight) return
+  if (unmounted) return
+  if (loadInFlight) {
+    // BUG-42：写操作后的主动刷新不能因为轮询在途就丢掉，否则界面要等下一轮
+    // 轮询（5 秒）才更新。记待刷新标记，由在途那次的 finally 补发。
+    if (!silent) pendingRefresh = true
+    return
+  }
   loadInFlight = true
   if (!silent) loading.value = true
   try {
@@ -151,6 +159,11 @@ async function load(silent = false) {
   } finally {
     loadInFlight = false
     loading.value = false
+    // BUG-42：在途期间被丢弃的写后刷新，在这里补发一次最新拉取。
+    if (pendingRefresh && !unmounted) {
+      pendingRefresh = false
+      void load(true)
+    }
   }
 }
 
@@ -303,7 +316,12 @@ async function submit() {
 }
 
 /** 启停开关：其余字段原样带回；带 index 的空地址表示保留对应原地址。 */
+// BUG-43：启停按钮连点会发出两次相反方向的更新，状态回弹。按 id 防重入。
+const toggling = ref<Set<number>>(new Set())
+
 async function toggle(task: RelayTask) {
+  if (toggling.value.has(task.id)) return
+  toggling.value.add(task.id)
   try {
     await updateRelay(task.id, {
       name: task.name,
@@ -322,6 +340,8 @@ async function toggle(task: RelayTask) {
     await load(true)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '操作失败')
+  } finally {
+    toggling.value.delete(task.id)
   }
 }
 
@@ -430,6 +450,8 @@ function onVisibility() {
 
 onMounted(async () => {
   await Promise.all([load(), loadStreamers()])
+  // BUG-40：首屏请求返回前可能已被卸载；此时再注册定时器/监听器会永久泄漏。
+  if (unmounted) return
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible') load(true)
   }, 5_000)

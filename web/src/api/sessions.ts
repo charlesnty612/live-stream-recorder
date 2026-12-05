@@ -28,6 +28,20 @@ export const revealRecording = (fileName: string) =>
 export const recordingFileUrl = (fileName: string) =>
   `/static/${encodeURIComponent(fileName)}`
 
+/**
+ * BUG-19：桌面令牌直连模式下，下载按钮是原生 `<a href>`，带不了 X-Desktop-Token，
+ * 直连 /static/ 必 401。这里先换成一次性票据，把票拼进查询串再交给浏览器导航。
+ * 票据 30 秒过期、一次性、绑定 method+path+query，因此只能用到这一个文件上。
+ */
+export async function recordingFileUrlWithTicket(fileName: string): Promise<string> {
+  const path = recordingFileUrl(fileName)
+  const params = new URLSearchParams({ method: 'GET', path })
+  const issued = await post<{ ticket: string }>(`/v1/desktop-ticket?${params.toString()}`)
+  const ticket = issued?.ticket
+  if (!ticket) throw new Error('换票失败：服务未返回票据')
+  return `${path}?desktop_ticket=${encodeURIComponent(ticket)}`
+}
+
 /** 弹幕密度高峰区间（与后端 auto_clip::danmaku::Peak 对齐）。 */
 export interface DensityPeak {
   from_ms: number

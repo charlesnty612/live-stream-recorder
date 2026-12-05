@@ -41,7 +41,8 @@ const roleLabel = computed(() => {
   if (isLocalMode.value) return '本机模式'
   const role = me.value?.role
   if (role === 'admin') return '管理员'
-  if (role === 'helper') return '协作者'
+  // BUG-60：后端角色字面量是 'operator'，前端原来判 'helper'，协作者永远显示不出正确标签。
+  if (role === 'operator') return '协作者'
   if (role === 'viewer') return '只读'
   return role ?? ''
 })
@@ -121,12 +122,15 @@ function connectEvents() {
     eventsSource = new EventSource('/_miniapp/events')
     eventsSource.onmessage = (event) => {
       try {
-        const payload = JSON.parse(event.data) as { type?: string; message?: string }
-        const kind = payload.type ?? ''
+        // BUG-21：events.mjs 广播的是 { type:'activity', kind, text, id }——type 恒为
+        // activity，事件种类在 kind，正文在 text。原来读 type/message 必然被过滤掉。
+        const payload = JSON.parse(event.data) as { type?: string; kind?: string; text?: string }
+        if (payload.type && payload.type !== 'activity') return
+        const kind = payload.kind ?? ''
         if (kind !== 'start' && kind !== 'end' && kind !== 'file' && kind !== 'render') return
         if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
         const title = kind === 'start' ? '直播已开播' : kind === 'render' ? '压制完成' : '录制完成'
-        new Notification(title, { body: payload.message || '阿米巴录播工作台事件通知' })
+        new Notification(title, { body: payload.text || '阿米巴录播工作台事件通知' })
       } catch {
         // 畸形事件忽略，不影响主流程
       }

@@ -70,7 +70,36 @@ pub struct ClipExports {
     quick: Semaphore,
     precise: Semaphore,
     /// 下载 MP4 时按需转封装，同一个切片同时只转一次。
-    remuxing: tokio::sync::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    ///
+    /// 条目按「还有多少请求在用」计数：最后一个使用者离开才移除。原实现只在成功路径
+    /// 末尾删条目，缓存命中与所有错误路径都会把它留在表里（BUG-63 慢速内存泄漏）；
+    /// 而像先前那样在错误路径提前删，又会让两个请求各建一个 gate 并发写同一个
+    /// `.mp4.part`。用计数 guard 同时满足「不泄漏」与「同一切片串行」。
+    remuxing: Arc<std::sync::Mutex<HashMap<i64, RemuxGate>>>,
+}
+
+/// 同一个切片转封装的串行闸门与引用计数。
+struct RemuxGate {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    holders: usize,
+}
+
+/// 借出一个闸门；Drop 时归还，计数归零就从表里移除条目。
+struct RemuxLease {
+    gates: Arc<std::sync::Mutex<HashMap<i64, RemuxGate>>>,
+    clip: i64,
+}
+
+impl Drop for RemuxLease {
+    fn drop(&mut self) {
+        let mut gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = gates.get_mut(&self.clip) {
+            entry.holders = entry.holders.saturating_sub(1);
+            if entry.holders == 0 {
+                gates.remove(&self.clip);
+            }
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -170,6 +199,19 @@ pub enum DownloadError {
 }
 
 impl ClipExports {
+    /// 借出某个切片的转封装闸门，并登记一个使用者（Drop 时归还）。
+    fn remux_lease(&self, clip: i64) -> (Arc<tokio::sync::Mutex<()>>, RemuxLease) {
+        let mut gates = self.remuxing.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = gates.entry(clip).or_insert_with(|| RemuxGate {
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+            holders: 0,
+        });
+        entry.holders += 1;
+        let gate = Arc::clone(&entry.gate);
+        drop(gates);
+        (gate, RemuxLease { gates: Arc::clone(&self.remuxing), clip })
+    }
+
     pub fn new(pool: ConnectionPool, root: impl Into<PathBuf>) -> Self {
         Self {
             pool,
@@ -178,7 +220,7 @@ impl ClipExports {
             next_token: AtomicU64::new(1),
             quick: Semaphore::new(QUICK_SLOTS),
             precise: Semaphore::new(PRECISE_SLOTS),
-            remuxing: tokio::sync::Mutex::new(HashMap::new()),
+            remuxing: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -494,13 +536,7 @@ impl ClipExports {
             return Ok(source);
         }
         let target = source.with_extension("mp4");
-        let gate = self
-            .remuxing
-            .lock()
-            .await
-            .entry(clip.id)
-            .or_default()
-            .clone();
+        let (gate, _lease) = self.remux_lease(clip.id);
         let _guard = gate.lock().await;
         if tokio::fs::try_exists(&target).await.unwrap_or(false) {
             return Ok(target);
@@ -539,7 +575,6 @@ impl ClipExports {
         tokio::fs::rename(&part, &target)
             .await
             .map_err(|e| DownloadError::Io(io_message(&e)))?;
-        self.remuxing.lock().await.remove(&clip.id);
         Ok(target)
     }
 }

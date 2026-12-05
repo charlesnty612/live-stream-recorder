@@ -412,7 +412,7 @@ impl Browser {
 unsafe fn create_kill_on_close_job(
     child: &Child,
 ) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,

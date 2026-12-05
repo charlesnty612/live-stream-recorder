@@ -143,9 +143,39 @@ fn is_single_room_danmaku_path(path: &str) -> bool {
     !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// `GET /static/{file}`：录像下载按钮是原生 `<a href>`，带不了 `X-Desktop-Token`（BUG-19）。
+///
+/// 只认 `/static/` 后**恰好一段**、非空、不是 `.`/`..`、不含路径分隔符的文件名，并且要带扩展名：
+/// 放宽成 `starts_with("/static/")` 会让 `/static/../data.sqlite3` 这类路径也换到票。
+fn is_desktop_recording_file_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/static/") else {
+        return false;
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return false;
+    }
+    // 扩展名必须落在 /static/ 实际能服务的媒体白名单里（router::ALLOWED_MEDIA_EXTENSIONS）：
+    // 票据白名单与真实可服务的文件严格同口径，既不放宽也不额外收窄。顺带挡掉以点号开头的
+    // 隐藏文件与 `.part` 这类临时名。
+    !name.starts_with('.')
+        && std::path::Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                crate::server::router::ALLOWED_MEDIA_EXTENSIONS
+                    .iter()
+                    .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+            })
+}
+
 fn desktop_ticket_route_allowed(method: &axum::http::Method, path: &str) -> bool {
     *method == axum::http::Method::GET
-        && (DESKTOP_TICKET_ROUTES.contains(&path) || is_single_room_danmaku_path(path))
+        && (DESKTOP_TICKET_ROUTES.contains(&path)
+            || is_single_room_danmaku_path(path)
+            || is_desktop_recording_file_path(path))
 }
 
 /// 把查询串规范化成「键排序、保留重复参数、键与值都已解码后再编码」的稳定形式。
@@ -390,12 +420,20 @@ async fn require_desktop_token(
     } else {
         // WS / SSE 退路：消费一张绑定到本请求的一次性 ticket（方法、路径、查询串都要对上）。
         let method = request.method().clone();
+        // 原始编码路径：is_public_desktop_asset 继续按它判定，既有豁免范围不变。
         let path = request.uri().path().to_string();
+        // BUG-19：换票端 query.path 经 Query 反序列化已经解码，这里拿到的是百分号编码形态。
+        // 两侧必须同形态比较：默认模板是 {streamer}_%Q，中文主播名与空格经 encodeURIComponent
+        // 之后必然编码，不解码就永远匹配不上，录像下载对绝大多数文件名直接 401。
+        // 解码只用于比对：能否换到票仍由签发端的单段 + 扩展名白名单决定，不放宽授权。
+        let ticket_path = percent_encoding::percent_decode_str(&path)
+            .decode_utf8_lossy()
+            .into_owned();
         let query = request.uri().query().map(str::to_string);
         let from_ticket =
             desktop_ticket_from_query(query.as_deref()).is_some_and(|ticket| {
                 auth.tickets
-                    .consume(ticket, &method, &path, query.as_deref())
+                    .consume(ticket, &method, &ticket_path, query.as_deref())
             });
         if from_ticket {
             Some(DesktopAccess::Authorized)
@@ -715,7 +753,8 @@ mod tests {
         DESKTOP_TICKET_CAPACITY, DESKTOP_TICKET_TTL, DesktopAuthState, DesktopTickets,
         TicketIssueError,
         canonical_query, constant_time_eq, desktop_ticket_from_query, desktop_token_matches,
-        desktop_token_required_response, development_cors, is_public_desktop_asset,
+        desktop_token_required_response, development_cors, desktop_ticket_route_allowed,
+        is_desktop_recording_file_path, is_public_desktop_asset,
         require_desktop_token, with_optional_auth,
     };
     use crate::server::api::auth;
@@ -750,6 +789,33 @@ mod tests {
 
         headers.insert("x-desktop-token", "abc1234".parse().unwrap());
         assert!(!desktop_token_matches(&headers, token), "错误值必须拒绝");
+    }
+
+    /// BUG-19：录像下载用原生 <a href> 触发，带不了 X-Desktop-Token，所以 /static/{file}
+    /// 必须能换到一次性票据；但只认单段普通文件名，路径穿越一律拒绝。
+    #[test]
+    fn recording_downloads_can_use_a_desktop_ticket_but_not_to_traverse() {
+        let get = |path: &str| desktop_ticket_route_allowed(&axum::http::Method::GET, path);
+        assert!(get("/static/2026-12-05_20-00-00.mp4"), "录像下载必须能换票");
+        assert!(get("/static/session-1.flv"));
+        for blocked in [
+            "/static/",
+            "/static/..",
+            "/static/../data.sqlite3",
+            "/static/sub/dir/file.mp4",
+            "/static/.hidden.mp4",
+            "/static/no-extension",
+            "/staticevil/x.mp4",
+            "/v1/streamers",
+        ] {
+            assert!(!get(blocked), "{blocked} 不能换票");
+        }
+        // 只放行 GET：票据是给浏览器导航用的，不能让 POST 也走 URL 承载凭证。
+        assert!(!desktop_ticket_route_allowed(
+            &axum::http::Method::POST,
+            "/static/2026-12-05_20-00-00.mp4"
+        ));
+        assert!(is_desktop_recording_file_path("/static/a.mp4"));
     }
 
     /// I22：中间件挡住无令牌请求，放行带 header 的请求；封面/头像图片不需要令牌。
@@ -890,6 +956,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// BUG-19：换票端 `query.path` 经 `Query` 反序列化已经解码，而中间件拿到的是
+    /// `request.uri().path()` 的百分号编码形态。中文主播名与空格经 `encodeURIComponent`
+    /// 必然被编码，两侧形态不同就永远匹配不上——录像下载对绝大多数文件名直接 403。
+    #[tokio::test]
+    async fn desktop_ticket_matches_percent_encoded_recording_names() {
+        let auth = DesktopAuthState {
+            token: "tok".to_string(),
+            tickets: DesktopTickets::new(),
+        };
+        let app = Router::new()
+            .route("/static/{path}", get(|| async { "file" }))
+            .layer(axum::middleware::from_fn_with_state(
+                auth.clone(),
+                require_desktop_token,
+            ));
+
+        // 前端 recordingFileUrl 对文件名做 encodeURIComponent 后再换票。
+        let decoded = "/static/团战 _ 翻盘.mp4";
+        let encoded = "/static/%E5%9B%A2%E6%88%98%20_%20%E7%BF%BB%E7%9B%98.mp4";
+        let ticket = auth
+            .tickets
+            .issue(&axum::http::Method::GET, decoded, None)
+            .unwrap();
+        let ok = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{encoded}?desktop_ticket={ticket}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ok.status(),
+            StatusCode::OK,
+            "编码形态的请求必须能消费按解码形态签发的票"
+        );
+
+        // 解码只用于比对，不放宽签发端：编码与被编码的穿越路径都换不到票。
+        assert!(!desktop_ticket_route_allowed(
+            &axum::http::Method::GET,
+            "/static/%2e%2e%2fdata.sqlite3"
+        ));
+        assert!(!desktop_ticket_route_allowed(
+            &axum::http::Method::GET,
+            "/static/../data.mp4"
+        ));
     }
 
     /// N2：方法不同也不放行（票据绑定 method + path）。

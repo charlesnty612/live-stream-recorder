@@ -43,7 +43,26 @@ const message = useMessage()
 // 不再像 localStorage 那样一次确认永久有效。注意：这仍是前端自证式确认，
 // DevTools 里改 sessionStorage 就能绕过；真正防绕过需服务端在解析 / 下载接口上
 // 做授权记录或限制（服务端归分片 D），前端这里只能做到部分修复。
-const authorized = ref(sessionStorage.getItem('shortvideo_authorized') === '1')
+// BUG-46：<script setup> 顶层裸调 sessionStorage，在限制存储的隐私/内嵌环境下会抛
+/// SecurityError，整个页面白屏。读写一律走这里，不可用时降级成内存态。
+const authorizedMemory = { value: false }
+function readAuthorized(): boolean {
+  try {
+    return window.sessionStorage.getItem('shortvideo_authorized') === '1'
+  } catch {
+    return authorizedMemory.value
+  }
+}
+function writeAuthorized(value: boolean) {
+  authorizedMemory.value = value
+  try {
+    if (value) window.sessionStorage.setItem('shortvideo_authorized', '1')
+    else window.sessionStorage.removeItem('shortvideo_authorized')
+  } catch {
+    // 存储不可用：只保留内存态，关标签页即失效
+  }
+}
+const authorized = ref(readAuthorized())
 const input = ref('')
 const parsing = ref(false)
 const result = ref<ShortVideoView | null>(null)
@@ -90,8 +109,7 @@ const batchQualityOptions = computed(() => {
 
 function saveAuthorized(value: boolean) {
   authorized.value = value
-  if (value) sessionStorage.setItem('shortvideo_authorized', '1')
-  else sessionStorage.removeItem('shortvideo_authorized')
+  writeAuthorized(value)
 }
 
 async function parse() {
@@ -129,7 +147,7 @@ async function startDownload(parts: string[]) {
       parts,
     })
     message.success(`已创建下载任务 #${response.task_id}`)
-    await loadTasks()
+    await loadTasks(true)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '创建任务失败')
   }
@@ -181,11 +199,14 @@ async function enumerateSource() {
       message.warning('没有抓到作品，可能需要先在抖音完成登录/验证，或页面尚未加载完')
       return
     }
-    batchEntries.value = response.items.map((item) => {
+    // BUG-44：后端一次最多接受 20 条链接，全选会把超过 20 条的枚举直接打到 400。
+    // 默认只勾前 20 条，并在下方提示里说明「超额需分批」，不让用户点了才撞错。
+    const selectable = 20
+    batchEntries.value = response.items.map((item, index) => {
       const kind = item.kind === 'note' ? 'images' : 'video'
       return {
         link: `https://www.douyin.com/${item.kind === 'note' ? 'note' : 'video'}/${item.aweme_id}`,
-        selected: true,
+        selected: index < selectable,
         view: {
           aweme_id: item.aweme_id,
           kind,
@@ -201,7 +222,11 @@ async function enumerateSource() {
         } as ShortVideoView,
       }
     })
-    message.success(`已枚举 ${response.items.length} 条作品，请勾选后开始批量下载`)
+    message.success(
+      response.items.length > selectable
+        ? `已枚举 ${response.items.length} 条作品，只默认勾选前 ${selectable} 条（后端一次最多 20 条），其余请分批提交`
+        : `已枚举 ${response.items.length} 条作品，请勾选后开始批量下载`,
+    )
   } catch (error) {
     message.error(error instanceof Error ? error.message : '自动枚举失败')
   } finally {
@@ -229,7 +254,7 @@ async function startBatch() {
     })
     message.success(`已创建批量任务，共 ${response.task_ids.length} 条`)
     if (response.errors.length) message.warning(`${response.errors.length} 条失败，见任务列表`)
-    await loadTasks()
+    await loadTasks(true)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '批量下载失败')
   } finally {
@@ -238,11 +263,18 @@ async function startBatch() {
 }
 
 let tasksInFlight = false
+let tasksPending = false
 let unmounted = false
 
-async function loadTasks() {
+async function loadTasks(force = false) {
   // 慢请求下的在途守卫，避免并发轮询乱序覆盖；卸载后不再发请求。
-  if (unmounted || tasksInFlight) return
+  if (unmounted) return
+  if (tasksInFlight) {
+    // BUG-42：取消/重试/新建等写操作后的刷新不能被在途轮询吞掉，记下来等本轮结束补发；
+    // 纯轮询重复触发没必要排队，直接丢掉。
+    if (force) tasksPending = true
+    return
+  }
   tasksInFlight = true
   loadingTasks.value = true
   try {
@@ -252,24 +284,41 @@ async function loadTasks() {
   } finally {
     tasksInFlight = false
     loadingTasks.value = false
+    if (tasksPending && !unmounted) {
+      tasksPending = false
+      void loadTasks(true)
+    }
   }
 }
 
+// BUG-43：写按钮连点会让同一个任务被取消两次（409）或重试重复入队。
+// 按任务 id 记录在途状态，按钮据此禁用/loading。
+const canceling = ref<Set<number>>(new Set())
+const retrying = ref<Set<number>>(new Set())
+
 async function cancelTask(task: ShortVideoTask) {
+  if (canceling.value.has(task.id)) return
+  canceling.value.add(task.id)
   try {
     await cancelShortVideoTask(task.id)
-    await loadTasks()
+    await loadTasks(true)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '取消失败')
+  } finally {
+    canceling.value.delete(task.id)
   }
 }
 
 async function retryTask(task: ShortVideoTask) {
+  if (retrying.value.has(task.id)) return
+  retrying.value.add(task.id)
   try {
     await retryShortVideoTask(task.id)
-    await loadTasks()
+    await loadTasks(true)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '重试失败')
+  } finally {
+    retrying.value.delete(task.id)
   }
 }
 
@@ -291,26 +340,37 @@ async function loadCookie() {
   }
 }
 
+// BUG-43：保存/清除 Cookie 连点会用旧值反复覆盖。
+const savingCookie = ref(false)
+
 async function saveCookie() {
+  if (savingCookie.value) return
   if (!cookieText.value.trim()) {
     message.warning('请粘贴 Cookie')
     return
   }
+  savingCookie.value = true
   try {
     cookieStatus.value = await setCookie(cookieText.value.trim())
     cookieText.value = ''
     message.success('Cookie 已保存')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '保存失败')
+  } finally {
+    savingCookie.value = false
   }
 }
 
 async function removeCookie() {
+  if (savingCookie.value) return
+  savingCookie.value = true
   try {
     cookieStatus.value = await clearCookie()
     message.success('Cookie 已清除')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '清除失败')
+  } finally {
+    savingCookie.value = false
   }
 }
 
@@ -339,6 +399,8 @@ function duration(ms: number) {
 
 onMounted(async () => {
   await Promise.all([loadTasks(), loadCookie()])
+  // BUG-40：首屏请求返回前可能已被卸载；此时再注册定时器/监听器会永久泄漏。
+  if (unmounted) return
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible') {
       if (activeTasks.value.length > 0 || tasks.value.some((task) => task.status === 'pending')) loadTasks()
@@ -507,7 +569,7 @@ onBeforeUnmount(() => {
     <section class="tasks">
       <div class="section-head">
         <h2>下载任务</h2>
-        <n-button quaternary circle :loading="loadingTasks" aria-label="刷新" @click="loadTasks">
+        <n-button quaternary circle :loading="loadingTasks" aria-label="刷新" @click="loadTasks(true)">
           <template #icon><n-icon><RefreshOutline /></n-icon></template>
         </n-button>
       </div>

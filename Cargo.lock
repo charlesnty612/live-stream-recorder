@@ -653,6 +653,7 @@ dependencies = [
  "once_cell",
  "ormlite",
  "password-auth",
+ "percent-encoding",
  "pipeline-common",
  "qrcode",
  "quick-xml 0.37.5",
