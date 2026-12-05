@@ -11,12 +11,22 @@ fn payload(ctx: &Context, caught_error: Option<&str>) -> AppResult<Value> {
     let fields = info.as_object_mut().expect("StreamerInfo is an object");
     if let Some(template) = ctx.upload_config() {
         let template_fields = serde_json::to_value(template).change_context(AppError::Unknown)?;
+        // BUG-30：显式白名单，禁止把 user_cookie / credits / extra_fields 等凭据字段
+        // 平铺进 webhook 请求体（这些字段会泄露账号 Cookie 与凭据）。
+        const SAFE_TEMPLATE_FIELDS: &[&str] = &[
+            "title", "tid", "tid_v2", "copyright", "copyright_source", "cover_path",
+            "description", "dynamic", "dtime", "dolby", "hires", "charging_pay",
+            "no_reprint", "is_only_self", "tags", "up_selection_reply", "up_close_reply",
+            "up_close_danmu",
+        ];
         fields.extend(
             template_fields
                 .as_object()
                 .unwrap()
                 .iter()
-                .filter(|(key, value)| key.as_str() != "id" && !value.is_null())
+                .filter(|(key, value)| {
+                    SAFE_TEMPLATE_FIELDS.contains(&key.as_str()) && !value.is_null()
+                })
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
         let mut recorder = ctx.recorder(ctx.streamer_info().clone());
@@ -28,11 +38,17 @@ fn payload(ctx: &Context, caught_error: Option<&str>) -> AppResult<Value> {
         );
     }
     let room = serde_json::to_value(ctx.live_streamer()).change_context(AppError::Unknown)?;
+    // BUG-30：录制侧同样只发录制展示字段，排除 override_cfg / hook 列表 / opt_args。
+    const SAFE_ROOM_FIELDS: &[&str] = &[
+        "url", "remark", "filename_prefix", "format", "time_range",
+    ];
     fields.extend(
         room.as_object()
             .unwrap()
             .iter()
-            .filter(|(key, value)| key.as_str() != "id" && !value.is_null())
+            .filter(|(key, value)| {
+                SAFE_ROOM_FIELDS.contains(&key.as_str()) && !value.is_null()
+            })
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     // Python keyed streamers by remark, not the broadcaster's platform nickname.
@@ -58,18 +74,47 @@ pub async fn notify(ctx: &Context, caught_error: Option<&str>) -> AppResult<()> 
         return Ok(());
     }
     let body = payload(ctx, caught_error)?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .change_context(AppError::Unknown)?;
     for endpoint in hooks {
         let url = reqwest::Url::parse(endpoint.trim())
             .map_err(|_| AppError::Custom("webhook 地址无效".into()))?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err(AppError::Custom("webhook 仅支持 HTTP 或 HTTPS 地址".into()).into());
         }
+        // BUG-30：DNS 解析 + 公网 IP 校验 + 地址 pinning，防内网/元数据 SSRF 与 DNS rebinding。
+        // 字面量回环（127.0.0.0/8、::1）是本地 webhook 的合法用途，显式放行。
+        let host = url.host_str().unwrap();
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none());
+        let host_is_loopback_literal = host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+        if !host_is_loopback_literal {
+            let port = url
+                .port_or_known_default()
+                .ok_or_else(|| AppError::Custom("webhook 端口无效".into()))?;
+            let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::net::lookup_host((host, port)),
+            )
+            .await
+            .map_err(|_| AppError::Custom("webhook DNS 解析超时".into()))?
+            .map_err(|_| AppError::Custom("webhook 域名解析失败".into()))?
+            .collect();
+            if addrs.is_empty()
+                || addrs
+                    .iter()
+                    .any(|addr| !crate::server::workbench::editor::public_http::public(addr.ip()))
+            {
+                return Err(
+                    AppError::Custom("webhook 地址不能指向本机、内网或保留网络".into()).into(),
+                );
+            }
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+        let client = builder.build().change_context(AppError::Unknown)?;
         let mut response = client
             .post(url)
             .json(&body)
@@ -303,5 +348,36 @@ mod tests {
         };
         assert!(hook.execute(&[]).await.is_err());
         assert!(hook.execute_with(b"{}").await.is_err());
+    }
+
+    /// BUG-30：payload 不得把账号 Cookie / 凭据字段平铺发给第三方 webhook。
+    #[tokio::test]
+    async fn webhook_payload_strips_credential_fields() {
+        let ctx = context("http://127.0.0.1:1/hook").await;
+        let body = payload(&ctx, None).unwrap();
+        let info = &body["stream_info"];
+        for secret in ["user_cookie", "credits", "extra_fields", "override", "uploader"] {
+            assert!(
+                info.get(secret).is_none(),
+                "敏感字段 {secret} 不得出现在 webhook payload"
+            );
+        }
+        // 白名单内的展示字段必须保留（兼容现有 webhook 消费者）。
+        assert_eq!(info["name"], "录播备注");
+        assert_eq!(info["tid"], 171);
+        assert_eq!(info["format_title"], "投稿 直播标题");
+        assert_eq!(info["format_desc"], "来自 主播昵称");
+    }
+
+    /// BUG-30：域名（非字面量回环）解析到本机/内网必须拒绝，防 DNS rebinding SSRF。
+    #[tokio::test]
+    async fn webhook_rejects_hostname_resolving_to_loopback() {
+        let ctx = context("http://localhost:1/hook").await;
+        let err = notify(&ctx, None).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("内网") || msg.contains("解析失败") || msg.contains("超时"),
+            "localhost 域名不得绕过公网校验: {msg}"
+        );
     }
 }

@@ -79,10 +79,12 @@ pub(crate) fn websocket_origin_allowed(headers: &HeaderMap) -> bool {
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|host| host.eq_ignore_ascii_case(origin_authority));
-    let trusted_dev_origin = matches!(
-        origin.as_str().trim_end_matches('/'),
-        "http://localhost:3000" | "http://127.0.0.1:3000" | "http://[::1]:3000"
-    );
+    // BUG-28：仅开发构建信任 localhost:3000 开发源；发布构建必须 Host 严格同源。
+    let trusted_dev_origin = cfg!(debug_assertions)
+        && matches!(
+            origin.as_str().trim_end_matches('/'),
+            "http://localhost:3000" | "http://127.0.0.1:3000" | "http://[::1]:3000"
+        );
     host_matches || trusted_dev_origin
 }
 

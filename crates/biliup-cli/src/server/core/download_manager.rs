@@ -5,7 +5,7 @@ use crate::server::core::slots::Slots;
 use crate::server::errors::{AppError, AppResult};
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::infrastructure::context::{Stage, Worker, WorkerStatus};
-use async_channel::bounded;
+use async_channel::unbounded;
 use biliup::downloader::live::LivePlugin;
 use error_stack::ResultExt;
 use std::sync::Arc;
@@ -50,7 +50,11 @@ impl DownloadManager {
     pub fn new(pool1_size: u32, pool2_size: u32, pool: ConnectionPool) -> Self {
         let observations = UploadObservations::new(pool.clone());
         // 创建消息通道
-        let (up_tx, up_rx) = bounded(16);
+        // BUG-29：全局上传通道改为无界。原先 bounded(16) + force_send 会在积压超过
+        // 16 路时挤掉队头消息，导致被挤掉主播的整场投稿永不触发后处理/Webhook。
+        // async-channel 2.x 的 unbounded() 返回同一 Sender/Receiver 类型，force_send
+        // 在无界队列上永不淘汰消息；积压告警由房间级 backlog_ticker 负责。
+        let (up_tx, up_rx) = unbounded();
         let download_slots = Arc::new(Slots::new(pool1_size as usize));
         let upload_slots = Arc::new(Slots::new(pool2_size as usize));
 
@@ -67,6 +71,12 @@ impl DownloadManager {
             u_kill,
             observations,
         }
+    }
+
+    /// BUG-29 回归用：转发到 Monitor，暴露全局上传通道容量（无界为 None）。
+    #[cfg(test)]
+    pub(crate) fn uploader_capacity(&self) -> Option<usize> {
+        self.rooms_handle.uploader_capacity()
     }
 
     /// 按新配置调整下载池 / 上传池容量，立即生效。
@@ -281,6 +291,22 @@ mod tests {
     use std::sync::RwLock;
     use std::time::Duration;
     use tokio::sync::Semaphore;
+
+    /// BUG-29: 全局上传通道必须是无界（capacity=None）。把 DownloadManager::new
+    /// 的 unbounded() 换回 bounded(16) 时本测试变红——真正守住生产那一行。
+    #[tokio::test]
+    async fn bug29_global_upload_channel_is_unbounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = ConnectionManager::new_pool(dir.path().join("data.sqlite3").to_str().unwrap())
+            .await
+            .unwrap();
+        let managers = DownloadManager::new(1, 1, pool);
+        assert_eq!(
+            managers.uploader_capacity(),
+            None,
+            "全局上传通道必须无界，否则 force_send 积压时会挤掉整场投稿"
+        );
+    }
 
     /// 从不返回开播的平台：房间加进来后只会被检测，不会真的开始录制。
     struct OfflinePlatform;

@@ -295,13 +295,42 @@ fn migrate_task(item: &serde_json::Value) -> (Option<RelayTask>, bool) {
     (serde_json::from_value(serde_json::Value::Object(migrated)).ok(), true)
 }
 
-/// 写任务文件（先写临时文件再改名，避免半截文件）。
+/// 写任务文件（BUG-48: 唯一临时文件 + 0o600 + sync_all + 原子 rename）。
 fn persist_tasks(dir: &FsPath, tasks: &[RelayTask]) -> std::io::Result<()> {
+    use std::io::Write;
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = dir.join("tasks.json");
-    let tmp = dir.join("tasks.json.tmp");
     let text = serde_json::to_string_pretty(tasks).unwrap_or_else(|_| "[]".into());
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    // 唯一临时名避免并发/残留冲突；明文 RTMP 推流密钥以 0o600 落盘；
+    // sync_all 确保断电不丢；rename 成功后才替换正式文件。
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(
+        "tasks.json.{}.{}.{}.tmp",
+        std::process::id(),
+        stamp,
+        seq
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 // ---------------------------------------------------------------- 运行层
@@ -1185,43 +1214,76 @@ impl RelayService {
     pub async fn update(&self, id: i64, spec: RelaySpec) -> Result<RelayTask, String> {
         validate_target_count(&spec.targets)?;
         let _gate = self.sync_gate.lock().await;
-        let mut tasks = self.tasks.lock().await;
-        let Some(task) = tasks.iter_mut().find(|task| task.id == id) else {
-            return Err("转播任务不存在".into());
+        // BUG-47/48: 先在锁内算出新任务与新的任务列表（含跨任务去重），
+        // 磁盘原子落盘成功后再提交内存，避免落盘失败留下「内存已改、磁盘未改」的分叉。
+        let (task, new_tasks, changed) = {
+            let tasks = self.tasks.lock().await;
+            let Some(current) = tasks.iter().find(|task| task.id == id) else {
+                return Err("转播任务不存在".into());
+            };
+            let before = current.clone();
+            let mut updated = before.clone();
+            updated.name = if spec.name.trim().is_empty() {
+                "转播任务".into()
+            } else {
+                spec.name.trim().to_string()
+            };
+            updated.streamer_id = spec.streamer_id;
+            updated.targets = spec.targets;
+            updated.source_mode = spec.source_mode;
+            updated.video_mode = spec.video_mode;
+            updated.audio_mode = spec.audio_mode;
+            updated.transcode = spec.transcode;
+            updated.enabled = spec.enabled;
+            // BUG-47: 跨任务重复目标校验（排除自身），与 create 保持一致。
+            let used: HashSet<String> = tasks
+                .iter()
+                .filter(|other| other.id != id && other.streamer_id == updated.streamer_id)
+                .flat_map(|other| other.targets.iter().map(|target| target.url.clone()))
+                .collect();
+            if let Some(duplicated) = updated
+                .targets
+                .iter()
+                .find(|target| used.contains(&target.url))
+            {
+                return Err(format!(
+                    "这个直播间已经有相同推流地址的转播任务：{}",
+                    mask_target(&duplicated.url)
+                ));
+            }
+            let changed = before.targets != updated.targets
+                || before.streamer_id != updated.streamer_id // BUG-47: 源主播变更也要重建
+                || before.source_mode != updated.source_mode
+                || before.video_mode != updated.video_mode
+                || before.audio_mode != updated.audio_mode
+                || before.transcode != updated.transcode;
+            let mut new_tasks = tasks.clone();
+            if let Some(slot) = new_tasks.iter_mut().find(|task| task.id == id) {
+                *slot = updated.clone();
+            }
+            (updated, new_tasks, changed)
         };
-        let before = task.clone();
-        task.name = if spec.name.trim().is_empty() {
-            "转播任务".into()
-        } else {
-            spec.name.trim().to_string()
-        };
-        task.streamer_id = spec.streamer_id;
-        task.targets = spec.targets;
-        task.source_mode = spec.source_mode;
-        task.video_mode = spec.video_mode;
-        task.audio_mode = spec.audio_mode;
-        task.transcode = spec.transcode;
-        task.enabled = spec.enabled;
-        let task = task.clone();
-        let changed = before.targets != task.targets
-            || before.source_mode != task.source_mode
-            || before.video_mode != task.video_mode
-            || before.audio_mode != task.audio_mode
-            || before.transcode != task.transcode;
-        drop(tasks);
-        if let Err(error) = self.save().await {
+        // BUG-48: 先原子落盘，成功后再提交到内存。
+        if let Err(error) = persist_tasks(&self.dir, &new_tasks) {
             return Err(format!("保存转播任务失败：{error}"));
+        }
+        {
+            let mut tasks = self.tasks.lock().await;
+            if let Some(slot) = tasks.iter_mut().find(|task| task.id == id) {
+                *slot = task.clone();
+            }
         }
         if !task.enabled {
             self.stop(id).await;
-            // 配置与启用状态都可能变，降级标记一并撤掉，改回 copy 时不再被强制转码。
             self.reset_fallback(id).await;
             self.set_task_states(id, task.targets.len(), "disabled", None)
                 .await;
         } else if changed {
-            // 配置变了：让下一次巡检用新参数重建所有目标进程。
+            // BUG-47: 源/配置变更时清掉旧直链缓存并唤醒巡检，避免继续推旧流。
+            self.sources.lock().await.remove(&id);
             self.stop(id).await;
             self.reset_fallback(id).await;
+            self.wakeup.notify_one();
         }
         Ok(task)
     }
@@ -1584,14 +1646,21 @@ fn build_ffmpeg_args(
     ];
     if !source.headers.is_empty() {
         // 部分平台（抖音、虎牙）少了 Referer 会直接 403。
+        // BUG-26: 头名/值含 CR/LF/NUL 时丢弃，防 -headers 参数注入。
         let mut pairs: Vec<String> = source
             .headers
             .iter()
+            .filter(|(name, value)| {
+                !name.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+                    && !value.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+            })
             .map(|(name, value)| format!("{name}: {value}"))
             .collect();
         pairs.sort();
-        args.push("-headers".into());
-        args.push(format!("{}\r\n", pairs.join("\r\n")));
+        if !pairs.is_empty() {
+            args.push("-headers".into());
+            args.push(format!("{}\r\n", pairs.join("\r\n")));
+        }
     }
     for part in [
         "-rw_timeout",
@@ -1774,8 +1843,43 @@ fn parse_bitrate(value: &str) -> Option<f64> {
 // ---------------------------------------------------------------- 通用工具
 
 fn is_rtmp_target(target: &str) -> bool {
+    // BUG-26: 拒绝空白/控制字符（librtmp 选项注入面），并严校 host。
+    if target.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
     let lower = target.to_ascii_lowercase();
-    lower.starts_with("rtmp://") || lower.starts_with("rtmps://")
+    let rest = if let Some(r) = lower.strip_prefix("rtmp://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("rtmps://") {
+        r
+    } else {
+        return false;
+    };
+    // authority 到第一个 / 或 ? 为止；去 user:pass@ 认证段。
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    // 拆 host / port，IPv6 方括号单独处理，避免 [::1] 被误当普通 host 跳过校验。
+    let host = if hostport.starts_with('[') {
+        let Some(end) = hostport.find(']') else {
+            return false;
+        };
+        &hostport[1..end]
+    } else {
+        hostport.rsplit_once(':').map(|(h, _)| h).unwrap_or(hostport)
+    };
+    if host.is_empty() {
+        return false;
+    }
+    // 字面量 IP：拒绝私网/回环/链路本地/保留段（复用与音源同一份公网判定）。
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if !crate::server::workbench::editor::public_http::public(ip) {
+            return false;
+        }
+    }
+    true
 }
 
 /// 常见的 RTMP app 名：单段路径命中这些就原样保留，不当密钥。
@@ -1806,9 +1910,18 @@ fn mask_target(target: &str) -> String {
     let Some((scheme, rest)) = target.split_once("://") else {
         return target.to_string();
     };
-    let (path_part, query) = match rest.split_once('?') {
+    // BUG-26: 只在 authority（第一个 / 或 ? 之前）内剥 user:pass@ 认证段。
+    // 不能在整串上切 @，否则 key/streamname 里的 @（如 ?key=ab@cd）会被误当认证段切走。
+    let split_pos = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (auth_part, tail) = rest.split_at(split_pos);
+    let host_part = auth_part
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(auth_part);
+    let rebuilt = format!("{host_part}{tail}");
+    let (path_part, query) = match rebuilt.split_once('?') {
         Some((path, query)) => (path, Some(query)),
-        None => (rest, None),
+        None => (rebuilt.as_str(), None),
     };
     let Some((host, path)) = path_part.split_once('/') else {
         // 只有 host：无 query 就原样，带 query 就把 query 藏掉。
@@ -2210,6 +2323,34 @@ mod tests {
         }
     }
 
+    /// BUG-48: persist_tasks 用唯一临时文件原子落盘，并发写不冲突、不留 .tmp 残留。
+    #[test]
+    fn persist_tasks_writes_atomically_without_temp_residue() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = vec![sample_task(vec![target("rtmp://a.example/live/k1")])];
+        let dir_path = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let d = dir_path.clone();
+                let t = tasks.clone();
+                std::thread::spawn(move || persist_tasks(std::path::Path::new(&d), &t).unwrap())
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join("tasks.json")).unwrap();
+        let loaded: Vec<RelayTask> = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].targets[0].url, "rtmp://a.example/live/k1");
+        let residue: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(residue.is_empty(), "不应残留临时文件: {:?}", residue);
+    }
+
     #[test]
     fn legacy_task_with_single_target_is_migrated() {
         let legacy = r#"[
@@ -2581,6 +2722,45 @@ mod tests {
         assert!(is_rtmp_target("RTMPS://a/b"));
         assert!(!is_rtmp_target("http://a/b"));
         assert!(!is_rtmp_target("file:///tmp/x"));
+    }
+
+    /// BUG-26: RTMP 目标必须拦截空白/控制字符（librtmp 选项注入）与私网/回环 IP。
+    #[test]
+    fn rtmp_target_rejects_injection_and_private_ips() {
+        // 空白 / 控制字符 = librtmp 选项注入面。
+        assert!(!is_rtmp_target("rtmp://a.example/live/k -f flv"));
+        assert!(!is_rtmp_target("rtmp://a.example/live/k\n"));
+        assert!(!is_rtmp_target("rtmp://a.example/live/k\0x"));
+        // 私网 / 回环 / 链路本地 / IPv6 回环（含端口）必须拒绝。
+        assert!(!is_rtmp_target("rtmp://127.0.0.1/live/k"));
+        assert!(!is_rtmp_target("rtmp://192.168.1.1/live/k"));
+        assert!(!is_rtmp_target("rtmp://10.0.0.1:1935/live/k"));
+        assert!(!is_rtmp_target("rtmp://169.254.169.254/live/k"));
+        assert!(!is_rtmp_target("rtmp://[::1]/live/k"));
+        assert!(!is_rtmp_target("rtmp://[::1]:1935/live/k"));
+        // 公网域名与带认证段仍放行。
+        assert!(is_rtmp_target("rtmp://push.example.com/live/k"));
+        assert!(is_rtmp_target("rtmp://user:pw123@push.example.com/live/k"));
+    }
+
+    /// BUG-26: mask_target 必须剥离 user:pass@ 认证段，不泄漏推流凭据。
+    #[test]
+    fn mask_target_strips_auth_credentials() {
+        assert_eq!(
+            mask_target("rtmp://user:pw123@host/live/secretkey"),
+            "rtmp://host/live/(已隐藏)"
+        );
+    }
+
+    /// BUG-26 回归：key/streamname 里的 @ 不是认证段，不能切错导致丢 host / 泄漏密钥。
+    #[test]
+    fn mask_target_keeps_host_when_at_appears_in_key() {
+        let a = mask_target("rtmp://host/live?key=ab@cd");
+        assert!(a.starts_with("rtmp://host"), "必须保留 host: {a}");
+        assert!(!a.contains("ab@cd"), "不能泄漏 key: {a}");
+        let b = mask_target("rtmp://host/app/ab@cd");
+        assert!(b.starts_with("rtmp://host"), "必须保留 host: {b}");
+        assert!(!b.contains("ab@cd"), "不能泄漏密钥段: {b}");
     }
 
     #[test]

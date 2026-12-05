@@ -361,13 +361,18 @@ fn validate_streamer_template(
 }
 
 pub async fn delete_streamers_endpoint(
+    caller: Caller,
     State(managers): State<Arc<DownloadManager>>,
     State(pool): State<ConnectionPool>,
     Path(id): Path<i64>,
 ) -> Result<Json<LiveStreamer>, Response> {
-    let live_streamers = delete_streamer(&pool, &managers, id)
+    let mut live_streamers = delete_streamer(&pool, &managers, id)
         .await
         .map_err(report_to_response)?;
+    // BUG-24：删除操作的回包同样不得把钩子/覆写配置泄露给无 StreamerHooks 权限者。
+    if !caller.can_access(Field::StreamerHooks) {
+        strip_hooks(&mut live_streamers);
+    }
     Ok(Json(live_streamers))
 }
 
@@ -976,7 +981,10 @@ mod template_field_tests {
 
 #[cfg(test)]
 mod streamer_hook_tests {
-    use super::{get_streamers_endpoint, post_streamers_endpoint, put_streamers_endpoint};
+    use super::{
+        delete_streamers_endpoint, get_streamers_endpoint, post_streamers_endpoint,
+        put_streamers_endpoint,
+    };
     use crate::server::api::access::Caller;
     use crate::server::config::Config;
     use crate::server::core::download_manager::DownloadManager;
@@ -1103,6 +1111,48 @@ mod streamer_hook_tests {
         assert_eq!(saved.remark, "改了备注");
         assert_eq!(saved.opt_args, None);
         assert_eq!(stored(created.id).await, Some(admin_args));
+    }
+
+    /// BUG-24：删除主播的回包也不得把 ffmpeg 参数等钩子字段泄露给无 StreamerHooks 权限者。
+    #[tokio::test]
+    async fn deleting_a_streamer_strips_hooks_from_the_response_for_operator() {
+        use axum::extract::Path;
+        let dir = tempfile::tempdir().unwrap();
+        let pool = ConnectionManager::new_pool(dir.path().join("data.sqlite3").to_str().unwrap())
+            .await
+            .unwrap();
+        let managers = DownloadManager::new(1, 1, pool.clone());
+        managers.add_plugin(Arc::new(StuckPlatform)).await;
+        let (_layer, log_handle) = reload::Layer::new(EnvFilter::new("info"));
+        let config = Arc::new(RwLock::new(Config::default()));
+        let services = ServiceRegister::new(pool.clone(), config, managers, log_handle).await;
+
+        let body = json!({
+            "url": "https://stuck.example/1",
+            "remark": "r",
+            "opt_args": ["-metadata", "comment=admin"],
+        });
+        let Json(created) = post_streamers_endpoint(
+            Caller::unrestricted(),
+            State(services.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert!(created.opt_args.is_some(), "管理员创建时应保留 ffmpeg 参数");
+
+        let Json(deleted) = delete_streamers_endpoint(
+            operator(),
+            State(services.managers),
+            State(services.pool),
+            Path(created.id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(deleted.opt_args, None, "Operator 删除回包不得含 ffmpeg 参数");
+        assert!(deleted.preprocessor.is_none());
+        assert!(deleted.segment_processor.is_none());
+        assert!(deleted.override_cfg.is_none());
     }
 }
 

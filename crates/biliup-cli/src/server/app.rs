@@ -588,7 +588,12 @@ impl ApplicationController {
 
 /// 开发前端与后端不同源时仍需保存并发送会话 Cookie。
 /// 带凭据的 CORS 不能使用通配 origin、methods 或 headers。
+/// BUG-28：仅开发构建（debug_assertions）放行 localhost:3000 跨源凭据；
+/// 发布构建返回空 CORS（fail-closed），避免公网部署时任意本机页面携带凭据访问。
 fn development_cors() -> CorsLayer {
+    if !cfg!(debug_assertions) {
+        return CorsLayer::new();
+    }
     CorsLayer::new()
         .allow_headers([http::header::CONTENT_TYPE])
         .expose_headers([

@@ -122,6 +122,20 @@ impl Default for PersistState {
     }
 }
 
+/// BUG-49: 每次 run_task 的执行控制。cancel 置 cancelled，retry 置 superseded
+/// 并换新的 RunControl；旧 run_task 在检查点感知 superseded 后退出，
+/// 避免「取消后立即重试」时两个 run_task 并发写同一文件。
+#[derive(Default)]
+struct RunControl {
+    cancelled: AtomicBool,
+    superseded: AtomicBool,
+}
+impl RunControl {
+    fn is_stopped(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) || self.superseded.load(Ordering::Relaxed)
+    }
+}
+
 struct CookieStore(tokio::sync::Mutex<String>);
 
 pub struct ShortVideoService {
@@ -129,7 +143,7 @@ pub struct ShortVideoService {
     douyin: DouyinShortVideo,
     data_dir: PathBuf,
     tasks: Mutex<HashMap<u64, Task>>,
-    cancels: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+    cancels: Mutex<HashMap<u64, Arc<RunControl>>>,
     history: Mutex<HashMap<String, HistoryEntry>>,
     next_id: AtomicU64,
     next_batch_id: AtomicU64,
@@ -166,10 +180,22 @@ impl ShortVideoService {
         // 读取 cookie 时做长度/字段白名单/过期校验，任一失败即视为无 cookie。
         let cookie = load_valid_cookie(&data_dir);
 
-        let mut tasks: HashMap<u64, Task> = std::fs::read_to_string(data_dir.join("tasks.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        // BUG-25: 快照写的是 Vec<Task> 数组，旧版本写的是 HashMap<u64, Task> Map。
+        // 两种格式都接受；解析失败打 warn 而不是静默吞掉（否则每次重启任务全丢）。
+        let mut tasks: HashMap<u64, Task> =
+            match std::fs::read_to_string(data_dir.join("tasks.json")) {
+                Ok(text) => match serde_json::from_str::<Vec<Task>>(&text) {
+                    Ok(list) => list.into_iter().map(|task| (task.id, task)).collect(),
+                    Err(_) => match serde_json::from_str::<HashMap<u64, Task>>(&text) {
+                        Ok(map) => map,
+                        Err(error) => {
+                            tracing::warn!(%error, "短视频 tasks.json 解析失败，按空任务列表启动");
+                            HashMap::new()
+                        }
+                    },
+                },
+                Err(_) => HashMap::new(),
+            };
         // 启动对账——running/pending 转为可重试 failed，避免重复执行且不永久转圈。
         let recovered = reconcile_interrupted_tasks(&mut tasks, now_secs());
         if recovered > 0 {
@@ -223,6 +249,9 @@ impl ShortVideoService {
 
     /// 持久化任务快照，返回 Result；写失败统一记录到 persist_state，前端可观察。
     async fn persist_tasks(&self) -> Result<(), String> {
+        // BUG-49: 先拿写盘锁，持锁期间完成「快照序列化 + 写入」，杜绝
+        // 旧快照在 B 写入后又被 A 写回（先释内存锁再取写盘锁的 TOCTOU）。
+        let disk_guard = DISK_WRITE_LOCK.lock().await;
         let text = {
             let mut tasks = self.tasks.lock().await;
             // 终态任务按保留期/条数淘汰，活动任务（pending/running）永不淘汰。
@@ -234,9 +263,13 @@ impl ShortVideoService {
             serde_json::to_string_pretty(&list)
         };
         let text = text.map_err(|error| error.to_string())?;
-        let result = write_atomic_async(&self.data_dir.join("tasks.json"), text.as_bytes(), false)
+        let path = self.data_dir.join("tasks.json");
+        let bytes = text.into_bytes();
+        let result = tokio::task::spawn_blocking(move || write_atomic_blocking(&path, &bytes, false))
             .await
+            .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string());
+        drop(disk_guard);
         self.record_persist(&result).await;
         result
     }
@@ -328,16 +361,12 @@ impl ShortVideoService {
         }
     }
 
-    async fn run_task(self: Arc<Self>, task_id: u64) {
+    /// BUG-49: 控制句柄由 spawn 方创建并显式传入，不能在这里从 map 里取——
+    /// 否则「取消后立即重试」时旧 run_task 尚未执行到此处，会取到 retry 新插入的
+    /// 控制句柄而不退出，与新任务并发写同一文件。
+    async fn run_task(self: Arc<Self>, task_id: u64, cancel: Arc<RunControl>) {
         let Some(task) = self.task_snapshot(task_id).await else {
             return;
-        };
-        let cancel = {
-            let mut cancels = self.cancels.lock().await;
-            cancels
-                .entry(task_id)
-                .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-                .clone()
         };
         {
             let mut tasks = self.tasks.lock().await;
@@ -355,7 +384,7 @@ impl ShortVideoService {
             Ok(permit) => permit,
             Err(_) => return,
         };
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_stopped() {
             if let Err(error) = self.finish_cancelled(task_id).await {
                 tracing::error!(error = %error, "取消终态落盘失败");
             }
@@ -380,7 +409,7 @@ impl ShortVideoService {
         let mut downloaded = Vec::new();
 
         for item in task.items.clone() {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.is_stopped() {
                 if let Err(error) = self.finish_cancelled(task_id).await {
                     tracing::error!(error = %error, "取消终态落盘失败");
                 }
@@ -1297,6 +1326,9 @@ async fn enqueue(
                 error: None,
             });
         }
+        // BUG-50: 把外部 seq 推进到图片占用的最大序号，避免后续 audio 的 seq=1
+        // 覆盖图片 #1 的下载状态；图片索引用 item.seq - 1，仍保持从 1 连续。
+        seq = seq.max(detail.images.len());
     }
     if parts.iter().any(|part| part == "audio") && detail.audio.is_some() {
         seq += 1;
@@ -1352,17 +1384,18 @@ async fn enqueue(
     };
     tasks.insert(id, task);
     drop(tasks);
+    let control = Arc::new(RunControl::default());
     service
         .cancels
         .lock()
         .await
-        .insert(id, Arc::new(AtomicBool::new(false)));
+        .insert(id, control.clone());
     if let Err(error) = service.persist_tasks().await {
         tracing::error!(error = %error, "任务快照落盘失败");
     }
     let service_clone = service.clone();
     tokio::spawn(async move {
-        service_clone.run_task(id).await;
+        service_clone.run_task(id, control).await;
     });
     Ok(id)
 }
@@ -1509,8 +1542,8 @@ pub async fn cancel_task(
     Path(id): Path<u64>,
 ) -> Result<Json<Task>, (StatusCode, String)> {
     let service = service();
-    if let Some(flag) = service.cancels.lock().await.get(&id).cloned() {
-        flag.store(true, Ordering::Relaxed);
+    if let Some(control) = service.cancels.lock().await.get(&id).cloned() {
+        control.cancelled.store(true, Ordering::Relaxed);
     }
     {
         let mut tasks = service.tasks.lock().await;
@@ -1555,15 +1588,23 @@ pub async fn retry_task(
         }
         task.updated_at = now_secs();
     }
-    if let Some(flag) = service.cancels.lock().await.get(&id).cloned() {
-        flag.store(false, Ordering::Relaxed);
+    // BUG-49: 不能复用旧 AtomicBool 复位——那会让尚未退出的旧 run_task 继续跑，
+    // 与新 run_task 并发写同一文件。标记旧控制 superseded 并换新控制再重跑。
+    if let Some(control) = service.cancels.lock().await.get(&id).cloned() {
+        control.superseded.store(true, Ordering::Relaxed);
     }
+    let control = Arc::new(RunControl::default());
+    service
+        .cancels
+        .lock()
+        .await
+        .insert(id, control.clone());
     if let Err(error) = service.persist_tasks().await {
         tracing::error!(error = %error, "任务快照落盘失败");
     }
     let service_clone = service.clone();
     tokio::spawn(async move {
-        service_clone.run_task(id).await;
+        service_clone.run_task(id, control).await;
     });
     service
         .task_snapshot(id)
@@ -1778,5 +1819,49 @@ mod p1_02_persist_tests {
         let pt = persisted.iter().find(|x| x.id == 1).unwrap();
         assert_eq!(pt.status, "failed");
         assert_eq!(pt.error.as_deref(), Some("网络失败"));
+    }
+
+    /// BUG-25: 快照以 Vec<Task> 数组写盘，重启必须正确加载，不能静默丢光。
+    #[tokio::test]
+    async fn tasks_json_array_format_is_loaded_on_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = vec![running_task()]; // id=1
+        std::fs::write(
+            dir.path().join("tasks.json"),
+            serde_json::to_string_pretty(&saved).unwrap(),
+        )
+        .unwrap();
+        let svc = ShortVideoService::with_data_dir(dir.path().to_path_buf());
+        let loaded = svc.tasks.lock().await;
+        assert_eq!(loaded.len(), 1, "数组格式快照必须被加载，不能丢任务");
+        assert!(loaded.contains_key(&1));
+        drop(loaded);
+        assert_eq!(svc.next_id.load(Ordering::Relaxed), 2);
+    }
+
+    /// BUG-25: 旧版 Map 格式快照仍可读（向后兼容）。
+    #[tokio::test]
+    async fn tasks_json_map_format_is_still_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut map = std::collections::HashMap::new();
+        map.insert(7u64, running_task());
+        std::fs::write(
+            dir.path().join("tasks.json"),
+            serde_json::to_string_pretty(&map).unwrap(),
+        )
+        .unwrap();
+        let svc = ShortVideoService::with_data_dir(dir.path().to_path_buf());
+        assert!(svc.tasks.lock().await.contains_key(&7));
+    }
+
+    /// BUG-49: superseded 的旧控制让旧 run_task 退出，新控制不受影响。
+    #[test]
+    fn run_control_superseded_stops_old_task() {
+        let old = Arc::new(RunControl::default());
+        let captured = old.clone();
+        old.superseded.store(true, Ordering::Relaxed);
+        let fresh = Arc::new(RunControl::default());
+        assert!(captured.is_stopped(), "旧 run_task 必须感知 superseded 退出");
+        assert!(!fresh.is_stopped(), "新 run_task 应继续");
     }
 }

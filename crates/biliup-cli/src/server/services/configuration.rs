@@ -9,6 +9,9 @@ use error_stack::{Report, ResultExt};
 use std::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
+/// BUG-32：串行化配置热更新，避免并发保存交错写库与更新内存/池容量导致永久分叉。
+static APPLY_CONFIG_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 保存配置失败的原因
 #[derive(Debug)]
 pub enum ApplyConfigError {
@@ -33,6 +36,8 @@ pub async fn apply_config(
     log_handle: &LogHandle,
     new_config: Config,
 ) -> Result<Config, ApplyConfigError> {
+    // BUG-32：串行化全流程；一把锁覆盖校验→写库→更新内存/运行时→换配置。
+    let _apply_guard = APPLY_CONFIG_LOCK.lock().await;
     let mut new_config = new_config;
     new_config.normalize_segment_limits();
     new_config
@@ -65,7 +70,7 @@ pub async fn apply_config(
         .and_then(AutoClipConfig::normalized)
     {
         Some(submitted) => {
-            let stored = config.read().unwrap().auto_clip.clone();
+            let stored = config.read().unwrap_or_else(|e| e.into_inner()).auto_clip.clone();
             Some(
                 restore_masked_keys(stored.as_ref(), submitted)
                     .map_err(ApplyConfigError::Invalid)?,
@@ -85,7 +90,7 @@ pub async fn apply_config(
     crate::tools::warn_legacy_danmaku_factory_path(saved_config.danmaku_factory_path.as_deref());
     // 下载池 / 上传池的容量不是每次从配置里读的，要在这里同步过去才能不重启就生效
     managers.resize_pools(saved_config.pool1_size, saved_config.pool2_size);
-    *config.write().unwrap() = saved_config;
+    *config.write().unwrap_or_else(|e| e.into_inner()) = saved_config;
     crate::server::auto_clip::runner::kick();
     crate::server::fleet::ha::config_changed();
     if let Some(new_filter) = new_filter {
@@ -94,7 +99,7 @@ pub async fn apply_config(
             .change_context(AppError::Unknown)?;
     }
 
-    Ok(config.read().unwrap().clone())
+    Ok(config.read().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 /// 把配置写进 `configuration` 表 `key = 'config'` 的那一行（没有就插入），返回写入后的整行

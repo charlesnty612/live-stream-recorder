@@ -97,6 +97,22 @@ top = false
 - 🔧 [Batch 2 / BUG-39] Dockerfile 保留 ffprobe（仅删 ffplay），改以非 root 用户运行（用户与 /opt 属主在 VOLUME 声明前配置）。
 - 💡 [Batch 2] 新增 `npm/tests/miniapp-batch2.test.cjs`（11 项，含 start/restart 非阻塞行为测试）；核心项反向突变变红、恢复后变绿；全门禁 14/14、typecheck、MiniApp 构建通过。
 - ⚠️ [Batch 2 / BUG-18] 未实施：release.yml 的 vendored OpenSSL 补丁暂保留——reqwest 0.13.4 默认 rustls；该补丁的 default-features=false **推测可能**是为去掉无法交叉编译到 Android 的 aws-lc-rs/rustls-platform-verifier（依据 features 定义推断，本机无 NDK、未交叉编译实测）。删除有破坏 Android 发布的风险，待有 NDK 环境专项验证后再定。Dockerfile 非 root 与 https WS 亦未做镜像构建/真实网络实测。
+- 🔧 [Batch 3 / BUG-24] 删除主播响应按需剥离 hook/ffmpeg 参数：无 `StreamerHooks` 权限的 operator 通过删除接口拿不到他人 hook 凭据。
+- 🔧 [Batch 3 / BUG-25] 短视频 `tasks.json` 同时兼容 `Vec<Task>` 与旧 `HashMap<u64, Task>` 两种格式，解析异常打 warn，不再因格式变化丢任务。
+- 🔧 [Batch 3 / BUG-26] 转播 RTMP 目标严校 scheme（rtmp/rtmps）、禁空白/控制字符与字面量公网 IP、正确拒绝 `[::1]` 等 IPv6 回环；`-headers` 过滤 CRLF/NUL；日志脱敏仅在 authority 内剥 `user:pass@`。
+- 🔧 [Batch 3 / BUG-27] `POST /v1/files/reveal` 与短视频写/控制路由从 FileView 提升到 RecordingControl；同步修正权限矩阵断言。
+- 🔧 [Batch 3 / BUG-28] 开发 CORS 与 WS 放行改 `cfg!(debug_assertions)` 编译期门禁，发布构建 fail-closed。**仅源码级 + debug 构建验证，未做 release 构建实测。**
+- 🔧 [Batch 3 / BUG-29] 全局上传通道由 `bounded(16)+force_send`（会挤掉队头）改 `unbounded()`。**偏离方案**：未实现 download.rs `try_send` + 积压告警，极端积压下内存无上限，未做积压压测。
+- 🔧 [Batch 3 / BUG-30] Webhook payload 用字段白名单剔除 `user_cookie`/`credits`/`override` 等敏感字段；notify 增加公网 IP 校验 + DNS Pinning。**例外**：字面量回环地址放行以保留本地 webhook；域名解析到私网/链路本地拒绝。未实测 DNS 重绑定攻击。
+- 🔧 [Batch 3 / BUG-31] 上传锁加随机 token + release 所有权校验 + 原子 rename 清理过期锁，堵住双进程并发清理误删活锁的 TOCTOU。Windows 回滚路径极低概率残留 `.stale-*.tmp`（未实测）。
+- 🔧 [Batch 3 / BUG-32] `apply_config` 加全局锁串行化，3 处 RwLock `.unwrap()` 改 poison 恢复。
+- 🔧 [Batch 3 / BUG-33] Hook 子进程加 `.kill_on_drop(true)` + 默认 1800s 超时，超时中止 I/O task 并回收进程。**超时为代码级常量，非用户可配置**（方案「可配置超时」未完全实现）。
+- 🔧 [Batch 3 / BUG-47] 转播 `update` 把 `streamer_id` 纳入变更判定，补跨任务重复目标校验，清理 sources 缓存并唤醒调度。
+- 🔧 [Batch 3 / BUG-48] 转播任务持久化改唯一临时文件 + `0o600` + `sync_all()` + 原子 rename，先落盘成功再提交内存。
+- 🔧 [Batch 3 / BUG-49] 短视频 `RunControl {cancelled, superseded}` 显式传参 + 锁序调整，堵住 retry 与旧 run_task 的取控竞态；有单测，**无真实下载并发集成测试**。
+- 🔧 [Batch 3 / BUG-50] 短视频 enqueue 的 images 分支推进 seq，消除与 audio `seq=1` 的覆盖冲突。
+- 💡 [Batch 3] 新增/更新 17 个 Rust 测试（测试总数 1409→1426）；110 个 Batch 3 相关测试在 Batch 3 树全部通过。核心安全项（BUG-24/27/29/31/33）反向突变在 compaction 前完成（缺陷版变红、恢复变绿），本会话未重做。
+- ⚠️ [Batch 3] 验证缺口：`cargo test --workspace --locked` 同口径实测——基线 2 次均 1396 passed / 2 failed（仅 external_emoji ×2）；Batch 3 完整样本 2 次，1 次 1411 passed / 4 failed（fleet + editor 超时）、1 次 1413 passed / 2 failed（通过），另 1 次 cancel（出现 4 FAILED 无汇总）。fleet（30s Elapsed）/ editor（90s 超时）为超时型 flaky，**同一棵树同一命令结果不一致，判定为负载敏感 flaky，非确定性回归**；基线样本少，不能完全排除 Batch 3 新增测试提高 flaky 概率。基线本身也红，方案「保持全绿」在本机从未可达。详见 `HANDOFF_2026-12-05_Batch3_后端鉴权与稳定性修复.md`。
 
 ## 1.2.1
 **Full Changelog**:[v1.2.0...v1.2.1](https://github.com/biliup/biliup/compare/v1.2.0...v1.2.1)

@@ -341,14 +341,16 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         {
             FileView
         }
-        "/v1/files/reveal" if method == Method::POST => FileView,
+        // BUG-27：reveal 会回显真实路径、短视频解析/下载会发起外部请求并落盘，
+        // 均为「会触发副作用的写操作」，Viewer 只读角色不得调用，提升到 RecordingControl。
+        "/v1/files/reveal" if method == Method::POST => RecordingControl,
         "/v1/shortvideo/parse"
         | "/v1/shortvideo/download"
         | "/v1/shortvideo/batch"
         | "/v1/shortvideo/enumerate"
             if method == Method::POST =>
         {
-            FileView
+            RecordingControl
         }
         "/v1/shortvideo/tasks" | "/v1/shortvideo/tasks/{id}" | "/v1/shortvideo/history"
             if get =>
@@ -358,7 +360,7 @@ pub fn required_permission(method: &Method, route: &str, raw_path: &str) -> Opti
         "/v1/shortvideo/tasks/{id}/cancel" | "/v1/shortvideo/tasks/{id}/retry"
             if method == Method::POST =>
         {
-            FileView
+            RecordingControl
         }
         "/v1/shortvideo/cookie" if get => AccountManage,
         "/v1/shortvideo/cookie" if method == Method::POST || method == Method::DELETE => {
@@ -1062,6 +1064,28 @@ mod tests {
             assert_eq!(of(Method::POST, route), Some(Permission::NodeManage));
             assert_eq!(of(Method::GET, route), None);
         }
+    }
+
+    /// BUG-27：reveal 与短视频写操作会回显路径/发起外部请求并落盘，只读 Viewer 不得调用。
+    #[test]
+    fn shortvideo_writes_and_reveal_require_recording_control() {
+        let of = |method: Method, route: &str| required_permission(&method, route, route);
+        assert_eq!(of(Method::POST, "/v1/files/reveal"), Some(Permission::RecordingControl));
+        for route in [
+            "/v1/shortvideo/parse",
+            "/v1/shortvideo/download",
+            "/v1/shortvideo/batch",
+            "/v1/shortvideo/enumerate",
+            "/v1/shortvideo/tasks/{id}/cancel",
+            "/v1/shortvideo/tasks/{id}/retry",
+        ] {
+            assert_eq!(of(Method::POST, route), Some(Permission::RecordingControl), "{route}");
+        }
+        // GET 类查询仍是只读权限，不受影响。
+        assert_eq!(of(Method::GET, "/v1/shortvideo/tasks"), Some(Permission::FileView));
+        assert_eq!(of(Method::GET, "/v1/shortvideo/history"), Some(Permission::FileView));
+        // Viewer 角色没有 RecordingControl，因此被排除在外。
+        assert!(!Role::Viewer.has(Permission::RecordingControl));
     }
 
     /// 视频号捕获的证书安装落在超管独占的 ConfigEdit 上，控制与录制按既有角色矩阵分层。

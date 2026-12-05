@@ -157,6 +157,13 @@ impl Monitor {
         }
     }
 
+    /// BUG-29 回归用：暴露上传通道容量（无界为 None），验证全局上传通道
+    /// 由 DownloadManager::new 建为无界，杜绝 bounded(16)+force_send 挤掉投稿。
+    #[cfg(test)]
+    pub(crate) fn uploader_capacity(&self) -> Option<usize> {
+        self.uploader.capacity()
+    }
+
     /// 显式关闭：停掉全部平台监控任务，发 Shutdown 让 RoomsActor 退出并等它
     /// （5 秒上限，超时直接 abort）。由关机流程（`DownloadManager::cleanup`）
     /// 调用；`Drop` 只做 abort 兜底，不保证 actor 优雅退出。

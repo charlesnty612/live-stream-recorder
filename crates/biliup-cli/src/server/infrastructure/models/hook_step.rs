@@ -10,6 +10,10 @@ use tokio::fs;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{error, info};
 
+/// Hook 子进程默认执行超时：脚本卡死时不能永久占死房间下载/上传槽位。
+/// 代码级默认常量（非用户可配置）；30 分钟足以覆盖合法的转码/上传钩子。
+const DEFAULT_HOOK_COMMAND_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// 钩子步骤枚举：支持多种操作格式
 /// 既支持 key-value 形式（如 {run: "..."}），也支持纯字符串（如 "rm"）
 #[derive(PartialEq, Debug, Clone, Serialize, Deserialize)]
@@ -373,6 +377,17 @@ impl HookStep {
         src: &[u8],
         capture: bool,
     ) -> AppResult<Option<String>> {
+        self.execute_command_result_with_timeout(cmd, src, capture, DEFAULT_HOOK_COMMAND_TIMEOUT)
+            .await
+    }
+
+    async fn execute_command_result_with_timeout(
+        &self,
+        cmd: &str,
+        src: &[u8],
+        capture: bool,
+        timeout: Duration,
+    ) -> AppResult<Option<String>> {
         // 1. 跨平台 Shell 处理 (对应 shell=True)
         // Windows 使用 "cmd /C"，Unix/Mac 使用 "sh -c"
         #[cfg(windows)]
@@ -391,6 +406,8 @@ impl HookStep {
             command.arg("-c").arg(cmd);
             command
         };
+        // 任务中止时若 Child 被 drop，必须连带杀掉子进程，避免 Hook 变孤儿。
+        command.kill_on_drop(true);
         let mut process = command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -436,7 +453,20 @@ impl HookStep {
             "download.log",
         ));
 
-        let status = process.wait().await.change_context(AppError::Unknown)?;
+        let status = match tokio::time::timeout(timeout, process.wait()).await {
+            Ok(result) => result.change_context(AppError::Unknown)?,
+            Err(_) => {
+                // 超时：先停掉 I/O 转发协程，再 drop Child（kill_on_drop 触发强杀）。
+                stdin_task.abort();
+                stdout_task.abort();
+                stderr_task.abort();
+                drop(process);
+                bail!(AppError::Custom(format!(
+                    "Hook command timed out after {}s",
+                    timeout.as_secs()
+                )));
+            }
+        };
         stdin_task
             .await
             .change_context(AppError::Unknown)?
@@ -808,5 +838,33 @@ mod tests {
         );
         // 失败时不要把破损的 mp4 留在磁盘上（idempotent retry 前提）
         assert!(!bogus.with_extension("mp4").exists());
+    }
+
+    /// BUG-33：卡死的 Hook 脚本必须在超时后返回 Err，而不是永久占死房间槽位。
+    #[tokio::test]
+    async fn hook_command_timeout_returns_error_quickly() {
+        let step = HookStep::Run {
+            run: String::new(),
+            json: false,
+        };
+        #[cfg(windows)]
+        let cmd = "ping -n 10 127.0.0.1 > nul";
+        #[cfg(not(windows))]
+        let cmd = "sleep 10";
+        let fut = step.execute_command_result_with_timeout(
+            cmd,
+            b"",
+            false,
+            Duration::from_millis(300),
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(4), fut).await;
+        assert!(
+            outcome.is_ok(),
+            "超时逻辑必须在数秒内返回，不能等待子进程自然结束"
+        );
+        assert!(
+            outcome.unwrap().is_err(),
+            "超时的 Hook 命令应返回 Err 供调用方 log+continue"
+        );
     }
 }
