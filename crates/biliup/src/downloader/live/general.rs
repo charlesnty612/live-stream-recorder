@@ -9,6 +9,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::time::Duration;
 
 pub struct General {
     re: Regex,
@@ -58,6 +59,25 @@ struct GeneralSelection {
     suffix: String,
     is_live: bool,
     use_stream_url: bool,
+}
+
+/// 探测类外部命令的单次超时：yt-dlp/streamlink 挂住时不能拖死监控循环。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// 统一执行探测子进程：kill_on_drop(true) 让超时后 output() future 被 drop 时
+/// 子进程一并被 kill（不留孤儿），超时上限防止探测永久挂死。
+async fn run_probe(
+    command: &mut tokio::process::Command,
+    limit: Duration,
+) -> std::io::Result<std::process::Output> {
+    command.kill_on_drop(true);
+    match tokio::time::timeout(limit, command.output()).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "探测子进程超时",
+        )),
+    }
 }
 
 impl GeneralLive {
@@ -128,7 +148,8 @@ impl GeneralLive {
     }
 
     async fn extract_info(&self, url: &str) -> LiveResult<Option<Value>> {
-        let output = tools::command("yt-dlp")
+        let mut command = tools::command("yt-dlp");
+        command
             .stdin(Stdio::null())
             .arg("--dump-single-json")
             .arg("--skip-download")
@@ -136,12 +157,10 @@ impl GeneralLive {
             .arg("--extractor-retries")
             .arg("0")
             .arg("--no-warnings")
-            .args(url_operand(url))
-            .output()
-            .await
-            .map_err(|err| {
-                LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
-            })?;
+            .args(url_operand(url));
+        let output = run_probe(&mut command, PROBE_TIMEOUT).await.map_err(|err| {
+            LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
+        })?;
 
         if !output.status.success() {
             return Ok(None);
@@ -151,14 +170,13 @@ impl GeneralLive {
     }
 
     async fn streamlink_url(&self) -> Option<String> {
-        let output = tools::command("streamlink")
+        let mut command = tools::command("streamlink");
+        command
             .stdin(Stdio::null())
             .arg("--stream-url")
             .args(url_operand(&self.url))
-            .arg("best")
-            .output()
-            .await
-            .ok()?;
+            .arg("best");
+        let output = run_probe(&mut command, PROBE_TIMEOUT).await.ok()?;
 
         if !output.status.success() {
             return None;
@@ -291,6 +309,32 @@ fn string_field(entry: &Value, keys: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-57：挂死的探测命令必须被超时掐断，且 run_probe 会设置
+    /// kill_on_drop(true)，超时后子进程随 future drop 一起被回收。
+    #[tokio::test]
+    async fn a_hung_probe_is_cut_off_and_child_reaped() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", "ping", "-n", "60", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut c = tokio::process::Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let started = std::time::Instant::now();
+        let result = run_probe(&mut command, Duration::from_millis(200)).await;
+        assert!(result.is_err(), "挂死的探测命令应在超时后返回错误");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "超时掐断应在 10 秒内完成，实际 {:?}",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn matches_http_urls() {

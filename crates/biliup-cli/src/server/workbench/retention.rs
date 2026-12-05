@@ -593,7 +593,20 @@ async fn delete_segment_files(pool: &ConnectionPool, segment: &Doomed) -> io::Re
 /// 删掉到期（`delete_after` 已过）、没有引用、场次也不在保留期内的 `pending_delete` 分段，
 /// 返回删了几个。
 pub async fn sweep_pending(pool: &ConnectionPool, now: i64) -> sqlx::Result<usize> {
-    let _lifecycle = MEDIA_LIFECYCLE.write().await;
+    // BUG-36：手动与测试路径照旧等写锁，保证「到期必删」的确定性。周期任务的
+    // 跳过逻辑在循环体里（见 sweep_once_when_idle）。注意 remove() 与 sweep_once
+    // 同样会排进写优先队列，只要还有跨 ffprobe/转码的长读锁存在，这条路仍可能
+    // 挡住前台读锁——残余风险已记进 Batch 4 HANDOFF，不在此处假装已消除。
+    let lifecycle = MEDIA_LIFECYCLE.write().await;
+    sweep_pending_holding(pool, now, &lifecycle).await
+}
+
+/// sweep_pending 的本体：调用方必须已经持有 MEDIA_LIFECYCLE 写锁。
+async fn sweep_pending_holding(
+    pool: &ConnectionPool,
+    now: i64,
+    _lifecycle: &tokio::sync::RwLockWriteGuard<'_, ()>,
+) -> sqlx::Result<usize> {
     let due: Vec<Doomed> = sqlx::query_as(
         "SELECT g.id, g.path, g.index_path, g.danmaku_path
          FROM segments g JOIN stream_sessions s ON s.id = g.session_id
@@ -649,7 +662,21 @@ pub async fn enforce_free_space<F>(
 where
     F: FnMut(&Path) -> io::Result<u64>,
 {
-    let _lifecycle = MEDIA_LIFECYCLE.write().await;
+    let lifecycle = MEDIA_LIFECYCLE.write().await;
+    enforce_free_space_holding(pool, min_free, now, available, &lifecycle).await
+}
+
+/// enforce_free_space 的本体：调用方必须已经持有 MEDIA_LIFECYCLE 写锁。
+async fn enforce_free_space_holding<F>(
+    pool: &ConnectionPool,
+    min_free: u64,
+    now: i64,
+    mut available: F,
+    _lifecycle: &tokio::sync::RwLockWriteGuard<'_, ()>,
+) -> sqlx::Result<usize>
+where
+    F: FnMut(&Path) -> io::Result<u64>,
+{
     let candidates: Vec<Candidate> = sqlx::query_as(
         "SELECT g.id, g.path, g.index_path, g.danmaku_path,
                 (g.pin_count > 0 OR COALESCE(s.retain_until, 0) > ?1
@@ -965,6 +992,26 @@ pub(crate) async fn sweep_orphan_parts_once(
 }
 
 /// 跑一轮：先删到期的 `pending_delete`，再按 `min_free_space` 做水位兜底。
+pub async fn sweep_once_when_idle(
+    pool: &ConnectionPool,
+    min_free_space: Option<u64>,
+) -> sqlx::Result<bool> {
+    // BUG-36：tokio 的 RwLock 是写优先的，一旦把写锁排进队列，之后所有读锁都要等它；
+    // 取帧、代理同步、导出预演还要持读锁几百毫秒到几秒，排一次队就能让全站请求一起
+    // 卡住。周期清理可以等下一分钟，绝不允许排队，所以先 try_write 探测，拿不到就跳过。
+    // 手动删除与测试仍走 sweep_once（等锁、到期必删），语义不变。
+    let now = now_ms();
+    let Ok(lifecycle) = MEDIA_LIFECYCLE.try_write() else {
+        debug!("生命周期写锁被长任务持有，本轮周期清理跳过，下一分钟再试");
+        return Ok(false);
+    };
+    sweep_pending_holding(pool, now, &lifecycle).await?;
+    if let Some(min_free) = min_free_space.filter(|v| *v > 0) {
+        enforce_free_space_holding(pool, min_free, now, available_space, &lifecycle).await?;
+    }
+    Ok(true)
+}
+
 pub async fn sweep_once(pool: &ConnectionPool, min_free_space: Option<u64>) -> sqlx::Result<()> {
     let now = now_ms();
     sweep_pending(pool, now).await?;
@@ -1018,14 +1065,20 @@ pub fn spawn_sweeper(
             }
             tick = tick.wrapping_add(1);
             let min_free_space = snapshot.min_free_space;
-            if let Err(e) = sweep_once(&pool, min_free_space).await {
-                warn!(error = %e, "分段清理任务出错，下一分钟再试");
-            }
+            // 本轮清理是否真的执行了：没执行（写锁被长任务占着）时不能进入下面的水位
+            // 暂停判断——清理还没机会腾空间就暂停直播会误伤，下一分钟再判。
+            let swept = match sweep_once_when_idle(&pool, min_free_space).await {
+                Ok(swept) => swept,
+                Err(e) => {
+                    warn!(error = %e, "分段清理任务出错，下一分钟再试");
+                    false
+                }
+            };
             // I5(2)：水位触发后暂停当前录制（可恢复），而不是仅靠
             // “新分段创建失败 → 本场次结束”。删已录完的分段腾不出空间时，
             // 正在录的房间继续写只会把盘写满；先暂停，空间恢复到水位以上后再恢复。
             // 只在配了水位（非空且 > 0）时生效。
-            if let Some(min_free) = min_free_space.filter(|v| *v > 0) {
+            if swept && let Some(min_free) = min_free_space.filter(|v| *v > 0) {
                 let dirs = recording_dirs(&pool, &snapshot).await;
                 let below = dirs_below_threshold(&dirs, min_free, available_space);
                 if !below.is_empty() {
@@ -1076,3 +1129,57 @@ fn path_string(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use crate::server::infrastructure::connection_pool::ConnectionManager;
+
+    async fn empty_pool() -> ConnectionPool {
+        let dir = tempfile::tempdir().unwrap();
+        ConnectionManager::new_pool(dir.path().join("d.sqlite3").to_str().unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// BUG-36 的锁语义契约：
+    /// - 读锁被长任务持有时，周期清理用 try_write 探测，立刻返回「本轮跳过」，绝不排队；
+    /// - 读锁释放后，周期清理真的执行（返回「已跑」）。
+    ///
+    /// 这里只持读锁 + try_write 探测，不「持读锁同时派生一个等写锁的任务」：后者在
+    /// libtest 并行下两个用例会互相占读锁、互相等写锁形成死锁（实测整轮挂住）。
+    #[tokio::test]
+    async fn periodic_cleanup_skips_while_the_lifecycle_read_lock_is_held() {
+        let pool = empty_pool().await;
+        let read = MEDIA_LIFECYCLE.read().await;
+        let skipped = tokio::time::timeout(
+            Duration::from_secs(10),
+            sweep_once_when_idle(&pool, Some(1)),
+        )
+        .await
+        .expect("周期清理不得排队等写锁（写优先队列会拖住所有读锁）");
+        assert!(!skipped.unwrap(), "拿不到写锁时必须报告本轮跳过");
+        drop(read);
+
+        // 读锁释放后必须真的能跑，但不能假设「全局独占」：libtest 并行跑时别的用例
+        // （编辑器/分析）随时可能正持着读锁，try_write 那一瞬间失败是**正确**行为。
+        // 所以这里给 30 秒预算反复重试：只要锁空出来就必然会跑成功，永不成功才是缺陷。
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let swept = tokio::time::timeout(
+                Duration::from_secs(10),
+                sweep_once_when_idle(&pool, Some(1)),
+            )
+            .await
+            .expect("周期清理不得排队等写锁");
+            if swept.unwrap() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "读锁早已释放，周期清理却始终报告跳过（try_write 探测写坏了？）"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}

@@ -162,11 +162,27 @@ impl SyncDownloader {
             .ok_or_else(|| AppError::Custom("failed to capture streamlink stdout".to_string()))?;
         *self.streamlink.write().await = Some(streamlink);
 
-        let mut ffmpeg = self.spawn_ffmpeg(download_config, max_file_size, true)?;
-        let mut ff_stdin = ffmpeg
-            .stdin
-            .take()
-            .ok_or_else(|| AppError::Custom("failed to capture ffmpeg stdin".to_string()))?;
+        // ffmpeg 启动失败时，streamlink 已经挂在 self.streamlink 上；
+        // 必须显式 kill+wait 清理，否则它要等到下次 kill_children 或整个
+        // SyncDownloader 被 drop 才回收。注意不能靠 Child 的 kill_on_drop：
+        // 句柄存在 self 里，函数返回错误并不会 drop 它。
+        let mut ffmpeg = match self.spawn_ffmpeg(download_config, max_file_size, true) {
+            Ok(ffmpeg) => ffmpeg,
+            Err(err) => {
+                self.kill_children().await;
+                return Err(err);
+            }
+        };
+        // 同理，拿不到 ffmpeg stdin 也要清掉已启动的 streamlink
+        let mut ff_stdin = match ffmpeg.stdin.take() {
+            Some(stdin) => stdin,
+            None => {
+                self.kill_children().await;
+                return Err(
+                    AppError::Custom("failed to capture ffmpeg stdin".to_string()).into(),
+                );
+            }
+        };
         tokio::spawn(async move {
             let _ = tokio::io::copy(&mut sl_stdout, &mut ff_stdin).await;
         });
@@ -422,6 +438,38 @@ fn drain_stderr(child: &mut Child, prefix: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 起一个持续运行的子进程冒充 streamlink，验证 kill_children 会显式
+    /// kill().await + wait().await 把它 take 掉并回收；这是 spawn_ffmpeg
+    /// 失败分支清理路径所依赖的机制。
+    #[tokio::test]
+    async fn kill_children_reaps_a_running_streamlink_child() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", "ping", "-n", "60", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut c = tokio::process::Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动长运行子进程失败");
+
+        let downloader = SyncDownloader::new();
+        *downloader.streamlink.write().await = Some(child);
+        downloader.kill_children().await;
+        assert!(
+            downloader.streamlink.read().await.is_none(),
+            "kill_children 应 take 出并回收 streamlink 子进程"
+        );
+    }
     use crate::server::core::downloader::DownloadConfig;
     use biliup::downloader::live::{
         Douyin, LiveCredentials, LiveOptions, LivePlugin, LiveRequest, LiveStatus,

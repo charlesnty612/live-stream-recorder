@@ -99,7 +99,8 @@ impl Cos {
                 // let res = response.text().await?;
                 Ok::<_, Kind>((i + 1, etag))
             })
-            .buffer_unordered(limit);
+            // limit=0 时 buffer_unordered 永不拉取分块、无声挂死；--limit 0 / threads: 0 都按 1 处理
+            .buffer_unordered(limit.max(1));
         let mut parts = Vec::new();
         tokio::pin!(stream);
         while let Some((part, etag)) = stream.try_next().await? {
@@ -122,7 +123,7 @@ impl Cos {
                 )
             })
             .reduce(|accum, item| accum + &item)
-            .unwrap();
+            .ok_or_else(|| Kind::Custom("没有可合并的上传分片".into()))?;
         let xml = format!(
             r#"<CompleteMultipartUpload>{complete_multipart_upload}</CompleteMultipartUpload>"#
         );
@@ -150,12 +151,17 @@ impl Cos {
                 self.bucket
                     .fetch_headers
                     .get("X-Upos-Fetch-Source")
-                    .unwrap(),
+                    .ok_or_else(|| Kind::Custom("COS 合并缺少 X-Upos-Fetch-Source 头".into()))?,
             )?,
         );
         headers.insert(
             "X-Upos-Auth",
-            header::HeaderValue::from_str(self.bucket.fetch_headers.get("X-Upos-Auth").unwrap())?,
+            header::HeaderValue::from_str(
+                self.bucket
+                    .fetch_headers
+                    .get("X-Upos-Auth")
+                    .ok_or_else(|| Kind::Custom("COS 合并缺少 X-Upos-Auth 头".into()))?,
+            )?,
         );
         headers.insert(
             "Fetch-Header-Authorization",
@@ -163,7 +169,7 @@ impl Cos {
                 self.bucket
                     .fetch_headers
                     .get("Fetch-Header-Authorization")
-                    .unwrap(),
+                    .ok_or_else(|| Kind::Custom("COS 合并缺少 Fetch-Header-Authorization 头".into()))?,
             )?,
         );
         let res = self
@@ -178,9 +184,8 @@ impl Cos {
         }
         let filename = Path::new(&self.bucket.bili_filename)
             .file_stem()
-            .unwrap()
-            .to_str()
-            .unwrap();
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| Kind::Custom("COS 文件名不是有效的 UTF-8".into()))?;
 
         // B站限制分P视频标题不能超过80字符，需要截断filename字段
         let truncated_filename = if filename.chars().count() >= 80 {
@@ -237,3 +242,53 @@ pub struct Protocol<'a> {
     upload_id: &'a str,
     part_number: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cos() -> Cos {
+        Cos {
+            client: StatelessClient::default(),
+            bucket: Bucket {
+                ok: 1,
+                bili_filename: "video.mp4".into(),
+                biz_id: 1,
+                fetch_headers: HashMap::new(),
+                fetch_url: String::new(),
+                fetch_urls: Vec::new(),
+                post_auth: String::new(),
+                put_auth: String::new(),
+                url: String::new(),
+            },
+            upload_id: "test".into(),
+        }
+    }
+
+    /// BUG-56：limit=0 时 buffer_unordered 永不拉取分块，有分块时上传无声挂死；
+    /// 必须按 1 处理。用一个「立即报错」的分块流触发：修复后快速返回 Err，
+    /// 缺陷版（buffer_unordered(0)）会卡住直到超时。
+    #[tokio::test]
+    async fn zero_upload_limit_does_not_stall_a_nonempty_stream() {
+        let cos = test_cos();
+        let stream = futures::stream::iter(vec![Err::<(Vec<u8>, usize), _>(Kind::Custom(
+            "boom".into(),
+        ))]);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cos.upload_stream(stream, 0, 0, false),
+        )
+        .await;
+        assert!(result.is_ok(), "limit=0 不应挂死，应快速返回错误");
+        assert!(result.unwrap().is_err(), "报错分块应让上传返回错误");
+    }
+
+    /// BUG-56：空分片列表时 reduce().unwrap() 会 panic，应返回显式错误。
+    #[tokio::test]
+    async fn merge_files_with_no_parts_returns_error_instead_of_panicking() {
+        let cos = test_cos();
+        let result = cos.merge_files(Vec::new()).await;
+        assert!(result.is_err(), "空分片应报错而不是 panic");
+    }
+}
+

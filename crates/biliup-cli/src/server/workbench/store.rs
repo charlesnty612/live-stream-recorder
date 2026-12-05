@@ -214,7 +214,10 @@ pub async fn delete_session(pool: &ConnectionPool, id: i64) -> sqlx::Result<Dele
     {
         return Ok(DeleteSessionOutcome::NotEnded);
     }
-    let mut tx = pool.begin().await?;
+    // BUG-58：deferred BEGIN 先开读事务，之后升级写锁时 SQLite 不调用 busy handler，
+    // 直接返回 SQLITE_BUSY（database is locked）。BEGIN IMMEDIATE 一开始就拿写锁，
+    // 才能按 busy_timeout 等待，并在拿到锁后复检 ended_at。
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let ended_at: Option<Option<i64>> =
         sqlx::query_scalar::<_, Option<i64>>("SELECT ended_at FROM stream_sessions WHERE id = ?")
             .bind(id)
@@ -225,7 +228,11 @@ pub async fn delete_session(pool: &ConnectionPool, id: i64) -> sqlx::Result<Dele
             tx.rollback().await?;
             return Ok(DeleteSessionOutcome::NotFound);
         }
-        Some(None) => {}
+        Some(None) => {
+            // 事务外看到「已结束」，但并发的断流重连已把它置回活跃：不能级联删除。
+            tx.rollback().await?;
+            return Ok(DeleteSessionOutcome::NotEnded);
+        }
         Some(Some(_)) => {}
     }
 
@@ -807,4 +814,64 @@ pub async fn sessions_with_timeline(
     .fetch_all(pool)
     .await?;
     Ok(ids.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::infrastructure::connection_pool::ConnectionManager;
+    use crate::server::infrastructure::models::StreamerInfo;
+    use chrono::{DateTime, Utc};
+    use std::time::Duration;
+
+    async fn fixture() -> (tempfile::TempDir, ConnectionPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = ConnectionManager::new_pool(dir.path().join("data.sqlite3").to_str().unwrap())
+            .await.unwrap();
+        sqlx::query("INSERT INTO livestreamers (id,url,remark) VALUES (1,'https://a','a')")
+            .execute(&pool).await.unwrap();
+        (dir, pool)
+    }
+
+    async fn ended_source(pool: &ConnectionPool) -> i64 {
+        let info = StreamerInfo::new("a", "https://a", "t",
+            DateTime::<Utc>::from_timestamp_millis(1_000).unwrap(), "");
+        let id = open_session(pool, 1, &info, 1_000, 0).await.unwrap().id;
+        close_session(pool, id, 2_000).await.unwrap();
+        id
+    }
+
+    /// 断流重连把已结束的场次重新置为 ended_at=NULL 后，删除必须在写事务内重新校验，
+    /// 不能沿用事务外"已结束"的旧判断把它级联删掉（BUG-58）。
+    #[tokio::test]
+    async fn delete_session_rechecks_ended_at_inside_write_txn() {
+        let (_dir, pool) = fixture().await;
+        let id = ended_source(&pool).await;
+
+        // 用一个写事务占住 SQLite 写锁，模拟并发的重连事务先拿到锁。
+        let mut reconnect = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let pool_bg = pool.clone();
+        let deleting = tokio::spawn(async move { delete_session(&pool_bg, id).await });
+        // 给 delete_session 时间完成事务外检查并阻塞在写事务上（有界等待）。
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // 重连：在同一写事务里把 ended_at 重置为 NULL 后提交。
+        sqlx::query("UPDATE stream_sessions SET ended_at=NULL WHERE id=?")
+            .bind(id).execute(&mut *reconnect).await.unwrap();
+        reconnect.commit().await.unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
+            .await.expect("delete_session 不应长期挂起")
+            .unwrap().unwrap();
+        assert_eq!(outcome, DeleteSessionOutcome::NotEnded, "重连后变活跃的场次不得删除");
+        assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
+    }
+
+    /// 真正已结束且无引用的场次仍可正常删除，修复没有堵死正常删除路径。
+    #[tokio::test]
+    async fn delete_session_still_removes_ended_session() {
+        let (_dir, pool) = fixture().await;
+        let id = ended_source(&pool).await;
+        assert_eq!(delete_session(&pool, id).await.unwrap(), DeleteSessionOutcome::Deleted);
+        assert!(session(&pool, id).await.unwrap().is_none());
+    }
 }

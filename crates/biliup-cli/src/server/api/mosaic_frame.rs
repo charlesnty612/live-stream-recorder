@@ -13,6 +13,7 @@ use biliup::downloader::preview::{PreviewFormat, PreviewHub, SubscribeError};
 use bytes::Bytes;
 use std::collections::HashSet;
 use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -29,27 +30,6 @@ const MAX_JPEG_BYTES: usize = 5 * 1024 * 1024;
 
 static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 static ROOMS: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Mutex::default);
-
-fn media_client() -> Result<reqwest::Client, FrameError> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 3
-                || media_url(attempt.url().as_str()).is_err()
-                || (attempt.url().scheme() == "http"
-                    && attempt
-                        .previous()
-                        .last()
-                        .is_some_and(|url| url.scheme() == "https"))
-            {
-                attempt.stop()
-            } else {
-                attempt.follow()
-            }
-        }))
-        .build()
-        .map_err(|_| FrameError::Failed)
-}
 
 /// Do not queue frame requests or let multiple requests for the same room open
 /// multiple short-lived connections when that room is not recording.
@@ -163,10 +143,9 @@ pub async fn get_mosaic_frame(
         if let Some(hub) = recording_hub(&worker) {
             return frame_from_hub(&hub).await;
         }
-        // Credentials and quality selection were already resolved by the same
-        // live_request path as recordings. The media request uses only headers
-        // deliberately supplied by that plugin and has guarded redirects.
-        frame_from_stream(&media_client()?, &stream).await
+        // 取帧地址逐跳校验公网 IP、固定 DNS，跨域时丢掉插件给的敏感头；
+        // 凭证与画质仍走与录制同一条 live_request 路径解析。
+        frame_from_secure_stream(&stream).await
     })
     .await
     .unwrap_or(Err(FrameError::Timeout));
@@ -254,6 +233,9 @@ fn media_url(raw: &str) -> Result<Url, FrameError> {
     Ok(url)
 }
 
+/// 仅供受控测试夹具使用：client 由调用方负责。生产路径必须走
+/// `frame_from_secure_stream`，它逐跳校验公网地址并固定 DNS。
+#[allow(dead_code)]
 async fn frame_from_stream(
     client: &reqwest::Client,
     stream: &LiveStream,
@@ -261,8 +243,6 @@ async fn frame_from_stream(
     let raw_url =
         strip_ws_expire_override(&stream.raw_stream_url).unwrap_or(&stream.raw_stream_url);
     let url = media_url(raw_url)?;
-    // Decoding HLS through FFmpeg would let its playlist open other URLs or
-    // files. Active HLS recordings already provide safe TS/fMP4 bytes via hub.
     if url.path().to_ascii_lowercase().ends_with(".m3u8") {
         return Err(FrameError::Unsupported);
     }
@@ -270,7 +250,105 @@ async fn frame_from_stream(
     for (name, value) in &stream.stream_headers {
         request = request.header(name, value);
     }
-    let mut response = request.send().await.map_err(|_| FrameError::Failed)?;
+    let response = request.send().await.map_err(|_| FrameError::Failed)?;
+    frame_from_response(response).await
+}
+
+/// 把 URL 的 host 解析成一组公网地址，作为 DNS pinning 的输入。
+/// 域名走 `lookup_host`，字面 IP 直接用；任一结果非公网就拒绝，避免连到本机、
+/// 内网或元数据网段。
+async fn resolve_public_addrs(url: &Url) -> Result<(String, Vec<SocketAddr>), FrameError> {
+    let host = url
+        .host_str()
+        .ok_or(FrameError::Unsupported)?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let port = url.port_or_known_default().ok_or(FrameError::Unsupported)?;
+    let addresses: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|_| FrameError::Failed)?
+            .collect()
+    };
+    if addresses.is_empty()
+        || addresses
+            .iter()
+            .any(|address| !crate::server::workbench::editor::public_http::public(address.ip()))
+    {
+        return Err(FrameError::Unsupported);
+    }
+    Ok((host, addresses))
+}
+
+/// 逐跳跟随重定向：解析 Location、限制跳数、禁止 https 降级到 http。
+fn redirect_target(from: &Url, location: &str, hops: usize) -> Result<Url, FrameError> {
+    const MAX_REDIRECTS: usize = 3;
+    if hops >= MAX_REDIRECTS {
+        return Err(FrameError::Failed);
+    }
+    let next = from.join(location).map_err(|_| FrameError::Failed)?;
+    if from.scheme() == "https" && next.scheme() == "http" {
+        return Err(FrameError::Unsupported);
+    }
+    media_url(next.as_str())?;
+    Ok(next)
+}
+
+/// 同源（scheme + host + 端口）才继续携带插件给的敏感头；跨域一律剥离。
+fn keep_headers(from: &Url, to: &Url) -> bool {
+    from.scheme() == to.scheme()
+        && from.host_str() == to.host_str()
+        && from.port_or_known_default() == to.port_or_known_default()
+}
+
+/// 生产取帧：每一跳都把 host 解析并校验为公网地址，用解析结果固定 DNS 后发请求，
+/// 手动逐跳跟随重定向并在跨域时丢掉敏感头。
+async fn frame_from_secure_stream(stream: &LiveStream) -> Result<Vec<u8>, FrameError> {
+    let raw_url =
+        strip_ws_expire_override(&stream.raw_stream_url).unwrap_or(&stream.raw_stream_url);
+    let mut url = media_url(raw_url)?;
+    // 解码 HLS 会让 FFmpeg 的 playlist 打开其它 URL 或文件；正在录制的 HLS 已由 hub 提供安全的 TS/fMP4 字节。
+    if url.path().to_ascii_lowercase().ends_with(".m3u8") {
+        return Err(FrameError::Unsupported);
+    }
+    let mut headers = stream.stream_headers.clone();
+    let mut hops = 0usize;
+    loop {
+        let (host, addresses) = resolve_public_addrs(&url).await?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &addresses)
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| FrameError::Failed)?;
+        let mut request = client.get(url.clone()).timeout(DECODE_TIMEOUT);
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.map_err(|_| FrameError::Failed)?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or(FrameError::Failed)?;
+            let next = redirect_target(&url, location, hops)?;
+            if !keep_headers(&url, &next) {
+                headers.clear();
+            }
+            url = next;
+            hops += 1;
+            continue;
+        }
+        return frame_from_response(response).await;
+    }
+}
+
+/// 从已打开的响应读取媒体字节并解码；URL/安全校验由调用方完成。
+async fn frame_from_response(mut response: reqwest::Response) -> Result<Vec<u8>, FrameError> {
     if !response.status().is_success() {
         return Err(FrameError::Failed);
     }
@@ -284,8 +362,7 @@ async fn frame_from_stream(
     if content_type.contains("mpegurl") {
         return Err(FrameError::Unsupported);
     }
-    // Automatic demuxer probing is safe here: only pipe is whitelisted, so an
-    // unexpected playlist can never cause FFmpeg to fetch network/local paths.
+    // 自动探测 demuxer 是安全的：pipe 是唯一白名单，播放列表不可能让 FFmpeg 去取网络/本地路径。
     decode_frame(None, move |mut stdin| async move {
         let mut total = 0usize;
         while let Some(chunk) = response.chunk().await.map_err(|_| FrameError::Failed)? {
@@ -395,3 +472,68 @@ where
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_frame_url_resolving_to_private_or_metadata_addresses_is_rejected() {
+        for raw in [
+            "http://127.0.0.1:8080/live.flv",
+            "http://10.0.0.1/live.flv",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fd00:ec2::254]/live.flv",
+        ] {
+            let url = media_url(raw).unwrap();
+            assert_eq!(
+                resolve_public_addrs(&url).await,
+                Err(FrameError::Unsupported),
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_literal_host_resolves_to_pinned_addresses() {
+        for (raw, host, port) in [
+            ("http://1.1.1.1:8080/live.flv", "1.1.1.1", 8080),
+            ("https://8.8.8.8/live.flv", "8.8.8.8", 443),
+        ] {
+            let url = media_url(raw).unwrap();
+            let (resolved, addresses) = resolve_public_addrs(&url).await.unwrap();
+            assert_eq!(resolved, host);
+            assert!(!addresses.is_empty(), "{raw}");
+            assert!(
+                addresses.iter().all(|address| {
+                    crate::server::workbench::editor::public_http::public(address.ip())
+                }),
+                "{raw}"
+            );
+            assert!(addresses.iter().all(|address| address.port() == port), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_cannot_downgrade_https_or_exceed_the_hop_limit() {
+        let from = Url::parse("https://cdn.example.com/a.flv").unwrap();
+        assert_eq!(
+            redirect_target(&from, "http://cdn.example.com/b.flv", 0),
+            Err(FrameError::Unsupported)
+        );
+        assert_eq!(redirect_target(&from, "/b.flv", 3), Err(FrameError::Failed));
+        let next = redirect_target(&from, "https://cdn.example.com/b.flv", 0).unwrap();
+        assert_eq!(next.as_str(), "https://cdn.example.com/b.flv");
+    }
+
+    #[test]
+    fn sensitive_headers_are_dropped_when_a_redirect_changes_origin() {
+        let a = Url::parse("https://cdn.example.com/a.flv?sig=secret").unwrap();
+        let same_origin = Url::parse("https://cdn.example.com/b.flv?sig=secret").unwrap();
+        let other_host = Url::parse("https://other.example.com/b.flv").unwrap();
+        let other_port = Url::parse("https://cdn.example.com:8443/b.flv").unwrap();
+        assert!(keep_headers(&a, &same_origin));
+        assert!(!keep_headers(&a, &other_host));
+        assert!(!keep_headers(&a, &other_port));
+    }
+}

@@ -508,7 +508,9 @@ fn record_backlog_warn(
 /// 下载任务
 pub struct DownloadTask {
     token: CancellationToken,
-    done_notify: Arc<Notify>,
+    /// 录制工作流终态信号：一次 cancel 唤醒所有等待者，后续 waiter 立即通过。
+    /// 取代原 Notify::notify_one（permit 只唤醒一个，重复/并发 stop 会卡满 30s）。
+    done: CancellationToken,
     downloader: DownloaderRuntime,
     sync_session: Option<Arc<Mutex<SyncSession>>>,
     /// 写盘速率表；各下载器拿它的计数器句柄累加，采样任务随 `execute` 启停。
@@ -535,18 +537,20 @@ pub const DANMAKU_BROADCAST_CAPACITY: usize = 256;
 /// 录制工作流结束时（正常返回或 panic 展开）通知 [`DownloadTask::stop`]：
 /// 没有它，panic 路径会跳过收尾的通知，`stop()` 要等满 30 秒超时，
 /// supervisor 复位房间也跟着延迟。
-pub(crate) struct CompletionGuard(Arc<Notify>);
+/// 用 CancellationToken 的广播 cancel：多个并发/重复 `stop()` 都能被同一次
+/// 完成信号唤醒，不存在 notify_one 只放一个 permit 的遗漏。
+pub(crate) struct CompletionGuard(CancellationToken);
 
 impl Drop for CompletionGuard {
     fn drop(&mut self) {
-        self.0.notify_one();
+        self.0.cancel();
     }
 }
 
 impl DownloadTask {
     /// 覆盖录制工作流的完成通知，见 [`CompletionGuard`]。
     pub(crate) fn completion_guard(&self) -> CompletionGuard {
-        CompletionGuard(Arc::clone(&self.done_notify))
+        CompletionGuard(self.done.clone())
     }
 
     pub fn new(downloader: DownloaderRuntime, stream: &LiveStream) -> Self {
@@ -559,7 +563,7 @@ impl DownloadTask {
             .map(|_| broadcast::channel(DANMAKU_BROADCAST_CAPACITY).0);
         Self {
             token: CancellationToken::new(),
-            done_notify: Arc::new(Notify::new()),
+            done: CancellationToken::new(),
             downloader,
             sync_session,
             meter: Arc::new(RateMeter::new()),
@@ -1191,7 +1195,7 @@ impl DownloadTask {
         // 清理设总时限：取消已传导到录制阶段，正常应很快退出；
         // 边录边传会继续把已录分段传完并投稿，可能远超 30 秒，让它在后台收尾即可，
         // 不能让 stop 无限挂起拖住整个 worker。
-        if tokio::time::timeout(Duration::from_secs(30), self.done_notify.notified())
+        if tokio::time::timeout(Duration::from_secs(30), self.done.cancelled())
             .await
             .is_err()
         {
@@ -1531,20 +1535,47 @@ mod tests {
         assert!(!download_attempt_progressed(&err));
     }
 
-    /// panic 时也要发出完成通知：`stop()` 依赖它，否则要等满 30 秒。
+    /// panic 时也要发出完成信号：`stop()` 依赖它，否则要等满 30 秒。
     #[tokio::test]
-    async fn a_panicking_scope_still_notifies_completion() {
-        let notify = Arc::new(Notify::new());
-        let guard = CompletionGuard(Arc::clone(&notify));
+    async fn a_panicking_scope_still_signals_completion() {
+        let done = CancellationToken::new();
+        let guard = CompletionGuard(done.clone());
         let worker = tokio::spawn(async move {
             let _guard = guard;
             panic!("模拟模板格式化 panic");
         });
         assert!(worker.await.unwrap_err().is_panic());
 
-        tokio::time::timeout(Duration::from_secs(1), notify.notified())
+        tokio::time::timeout(Duration::from_secs(1), done.cancelled())
             .await
-            .expect("panic 时应由 Drop guard 发出完成通知");
+            .expect("panic 时应由 Drop guard 发出完成信号");
+    }
+
+    /// BUG-52：完成信号是幂等广播。一次 drop guard（一次 cancel）必须同时唤醒
+    /// 多个并发 `stop()` 等待者，并且之后的新 waiter 也立即通过——旧 Notify
+    /// 的 notify_one 只留一个 permit，第二个等待者会卡满 30 秒。
+    #[tokio::test]
+    async fn completion_signal_wakes_all_waiters_and_is_idempotent() {
+        let done = CancellationToken::new();
+        let guard = CompletionGuard(done.clone());
+        let waiter = |d: CancellationToken| tokio::spawn(async move { d.cancelled().await });
+        let first = waiter(done.clone());
+        let second = waiter(done.clone());
+
+        // 只发一次完成信号（drop guard）
+        drop(guard);
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            first.await.expect("第一个等待者应被唤醒");
+            second.await.expect("第二个等待者应被同一次信号唤醒");
+        })
+        .await
+        .expect("一次完成信号必须唤醒全部并发等待者");
+
+        // 信号之后的新 waiter 也要立即通过（幂等，不依赖 permit 时序）
+        tokio::time::timeout(Duration::from_secs(1), done.cancelled())
+            .await
+            .expect("完成信号之后的新 waiter 应立即看到终态");
     }
 
     /// 积压告警按“跨越水位”节流：超过上次已告警的水位就报，同一水位 10 分钟内不重复。

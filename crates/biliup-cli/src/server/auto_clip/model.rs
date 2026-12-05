@@ -17,6 +17,9 @@ use tracing::warn;
 /// 错误信息里最多带多少字的响应体。
 const DETAIL_CHARS: usize = 300;
 
+/// 单份响应体的硬上限：超限直接中止，避免被恶意/出错的服务用无限流撑爆内存。
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
 /// 一个 OpenAI 兼容服务上的一个模型。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -420,6 +423,8 @@ impl ModelClient {
     pub fn new(options: ClientOptions) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(options.connect_timeout)
+            // 不跟随重定向：302 可能把 Bearer key 带到攻击者控制的地址。
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         ModelClient { http, options }
@@ -597,6 +602,14 @@ impl ModelClient {
         timeout: Duration,
         build: impl Fn() -> Result<reqwest::RequestBuilder, ModelError>,
     ) -> Result<String, ModelError> {
+        // 云元数据端点是 SSRF 的高危目标，在发请求前就挡掉（含域名解析结果）。
+        if target_is_metadata(&endpoint.url(call.path())).await {
+            return Err(ModelError::new(
+                ErrorKind::BadRequest,
+                call,
+                "接口地址指向云元数据服务，已拒绝请求".into(),
+            ));
+        }
         let mut attempt = 0;
         loop {
             let mut request = build()?.timeout(timeout);
@@ -607,11 +620,22 @@ impl ModelClient {
                 Ok(response) => {
                     let status = response.status();
                     let retry_after = retry_after(response.headers());
-                    match response.text().await {
-                        Ok(body) if status.is_success() => return Ok(body),
-                        Ok(body) => (
+                    match read_body_limited(response).await {
+                        Ok(Some(body)) if status.is_success() => return Ok(body),
+                        Ok(Some(body)) => (
                             ModelError::from_status(call, endpoint, status, retry_after, &body),
                             retry_after,
+                        ),
+                        Ok(None) => (
+                            ModelError::new(
+                                ErrorKind::BadResponse,
+                                call,
+                                format!(
+                                    "接口响应超过 {} MiB，已中止读取：确认接口地址指向正常的 OpenAI 兼容服务",
+                                    MAX_RESPONSE_BYTES / 1024 / 1024
+                                ),
+                            ),
+                            None,
                         ),
                         Err(error) => (
                             ModelError::from_transport(call, endpoint, timeout, &error),
@@ -666,6 +690,62 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
     let secs = (at.timestamp() - chrono::Utc::now().timestamp()).max(0);
     Some(Duration::from_secs(secs as u64))
+}
+
+/// IP 是否云元数据地址：169.254.0.0/16（AWS/GCP/Azure IMDS）与阿里云 100.100.100.200。
+fn is_metadata_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let o = v.octets();
+            (o[0] == 169 && o[1] == 254) || o == [100, 100, 100, 200]
+        }
+        std::net::IpAddr::V6(v) => v.to_string() == "fd00:ec2::254",
+    }
+}
+
+/// 已知的元数据域名，不必解析 DNS 就能挡掉。
+fn is_metadata_host(host: &str) -> bool {
+    matches!(
+        host.trim_end_matches('.').to_ascii_lowercase().as_str(),
+        "metadata.google.internal" | "metadata.goog" | "instance-data"
+    )
+}
+
+/// 目标地址是否指向元数据服务：先看字面 IP 与已知域名，再解析域名检查所有结果。
+/// 注意 DNS 解析与 reqwest 实际连接之间仍有 TOCTOU 窗口；彻底防 rebinding 需 DNS
+/// pinning，本端点不加（自建服务允许内网地址，且 key 已被域变更隔离挡住）。
+async fn target_is_metadata(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false; // 地址非法交给后续 builder 报错
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if is_metadata_host(host) {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return is_metadata_ip(ip);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    match tokio::net::lookup_host((host, port)).await {
+        Ok(addrs) => addrs.into_iter().any(|a| is_metadata_ip(a.ip())),
+        Err(_) => false,
+    }
+}
+
+/// 带上限地读响应体；超限返回 `Ok(None)`，读取错误返回 `Err`。
+async fn read_body_limited(
+    mut response: reqwest::Response,
+) -> Result<Option<String>, reqwest::Error> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 fn snippet(text: &str) -> String {
@@ -734,6 +814,87 @@ mod tests {
     use super::*;
 
     const KEY: &str = "sk-test-0123456789abcdef";
+
+    #[test]
+    fn metadata_hosts_and_addresses_are_recognized() {
+        for ip in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "100.100.100.200",
+            "fd00:ec2::254",
+        ] {
+            assert!(is_metadata_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["127.0.0.1", "10.0.0.1", "8.8.8.8", "::1"] {
+            assert!(!is_metadata_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for host in ["metadata.google.internal", "METADATA.GOOG.", "instance-data"] {
+            assert!(is_metadata_host(host), "{host}");
+        }
+        assert!(!is_metadata_host("api.example.com"));
+    }
+
+    #[tokio::test]
+    async fn a_metadata_endpoint_is_rejected_before_connecting() {
+        let endpoint = Endpoint::new("http://169.254.169.254/v1", "m")
+            .with_key(Some(KEY.into()));
+        let error = ModelClient::new(quick()).chat(&endpoint, &ask()).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::BadRequest, "{error}");
+        assert!(error.message.contains("元数据"), "{error}");
+        assert!(!error.to_string().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed_with_the_authorization_header() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move || {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [(
+                            axum::http::header::LOCATION,
+                            "http://127.0.0.1:1/v1/chat/completions",
+                        )],
+                        "",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let endpoint = Endpoint::new(format!("http://{addr}/v1"), "m").with_key(Some(KEY.into()));
+        let error = ModelClient::new(quick()).chat(&endpoint, &ask()).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::BadRequest, "{error}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "302 不能被跟随");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_oversized_response_body_is_rejected() {
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(|| async { vec![b'x'; MAX_RESPONSE_BYTES + 1024] }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let endpoint = Endpoint::new(format!("http://{addr}/v1"), "m").with_key(Some(KEY.into()));
+        let options = ClientOptions {
+            backoff: vec![],
+            ..quick()
+        };
+        let error = ModelClient::new(options).chat(&endpoint, &ask()).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::BadResponse, "{error}");
+        assert!(error.message.contains("8 MiB"), "{error}");
+        server.abort();
+    }
 
     fn quick() -> ClientOptions {
         ClientOptions::builder()

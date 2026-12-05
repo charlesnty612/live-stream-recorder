@@ -591,12 +591,16 @@ impl Jobs {
                 lock(&entry.job)["waiting"]=json!("export");
                 tokio::select!{_=entry.cancel.cancelled()=>return Err("分析已取消".into()),_=tokio::time::sleep(Duration::from_millis(500))=>{}}
             }
-            let _lifecycle=tokio::select!{_=entry.cancel.cancelled()=>return Err("分析已取消".into()),guard=MEDIA_LIFECYCLE.read()=>guard};
+            let lifecycle=tokio::select!{_=entry.cancel.cancelled()=>return Err("分析已取消".into()),guard=MEDIA_LIFECYCLE.read()=>guard};
             let _permit=crate::server::common::processing::transcode::acquire(&entry.cancel).await?;
             let media_id=lock(&entry.job)["mediaId"].as_str().unwrap().to_owned();
             let (registered,source)=media::source(&self.pool,entry.project,&media_id).await.map_err(|e|e.to_string())?;
             if registered!=path||source.duration_ms().unwrap_or(0) as f64/1000.!=seconds{return Err("工程素材在等待分析时发生变化，请重试".into());}
             if fingerprint_for(&path,seconds,&entry.cache_analyzer).await?!=entry.key{return Err("素材在等待分析时发生变化，请重试".into());}
+            // BUG-36：素材路径与指纹已校验，源文件由 editor_sources 引用表保护；长耗时的
+            // 转写/测量前立即释放读锁，避免把周期清理的写锁饿死导致全站假死。转写内部
+            // 还会再校验一次指纹，素材中途变化仍会被捕获。
+            drop(lifecycle);
             {let mut job=lock(&entry.job);job["phase"]=json!("running");job.as_object_mut().unwrap().remove("waiting");}
             if let Some(model)=&entry.model {
                 if read_for(&self.root,&entry.key,"transcript").await.is_none(){

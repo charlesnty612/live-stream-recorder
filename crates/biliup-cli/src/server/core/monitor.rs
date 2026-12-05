@@ -186,12 +186,8 @@ impl Monitor {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take();
-        if let Some(handle) = handle
-            && tokio::time::timeout(Duration::from_secs(5), handle)
-                .await
-                .is_err()
-        {
-            warn!("RoomsActor 未在 5 秒内退出，已 abort");
+        if let Some(handle) = handle {
+            let _ = await_actor_exit(handle, Duration::from_secs(5)).await;
         }
     }
 
@@ -909,6 +905,21 @@ async fn actor_reply<T>(recv: oneshot::Receiver<T>) -> Option<T> {
     }
 }
 
+/// 等待 RoomsActor 任务退出，超时则显式 abort 并回收。返回是否因超时而 abort。
+///
+/// 用 `&mut JoinHandle` 借用等待，而不是按值 `timeout(limit, handle)`：
+/// 按值 await 时超时分支 handle 被 drop，tokio 只会 detach 任务，Actor 继续泄漏；
+/// 借用的话超时后仍持有 handle，可以显式 `abort()`。
+async fn await_actor_exit(mut handle: JoinHandle<()>, limit: Duration) -> bool {
+    if tokio::time::timeout(limit, &mut handle).await.is_err() {
+        warn!("RoomsActor 未在 {:?} 内退出，已 abort", limit);
+        handle.abort();
+        true
+    } else {
+        false
+    }
+}
+
 /// 观察录制任务：panic 时复位房间并重新排队。
 ///
 /// 抽成独立函数便于测试直接传一个 panic 的 `JoinHandle`，不必跑完整下载链路。
@@ -1397,6 +1408,35 @@ mod tests {
     use std::sync::{Arc, RwLock};
     use std::time::Duration;
     use tokio::sync::mpsc;
+
+    /// BUG-51：Actor 不响应 Shutdown 时，等待超时必须显式 abort 任务。
+    /// 按值 await JoinHandle 的旧写法超时只会 detach，Actor 泄漏且测试抓不到。
+    #[tokio::test]
+    async fn a_hung_rooms_actor_is_aborted_after_the_shutdown_timeout() {
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = {
+            let flag = Arc::clone(&exited);
+            tokio::spawn(async move {
+                let _guard = Dropped(flag);
+                std::future::pending::<()>().await;
+            })
+        };
+        let timed_out = super::await_actor_exit(handle, Duration::from_millis(50)).await;
+        assert!(timed_out, "Actor 不退出时应判定为超时");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !exited.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("超时后 Actor 必须被 abort 并回收");
+    }
 
     /// 始终未开播的平台，每次检测都把房间地址报给测试
     struct OfflinePlatform {

@@ -80,7 +80,7 @@ impl Session {
             return Ok(json!({"covered":0,"total":0,"reached":0}));
         }
         let cancel = &self.cancel;
-        let _lifecycle = MEDIA_LIFECYCLE.read().await;
+        let lifecycle = MEDIA_LIFECYCLE.read().await;
         let brand = editor::fonts::snapshot(pool, root, project)
             .await
             .map_err(|e| e.to_string())?;
@@ -95,6 +95,9 @@ impl Session {
             .prepared
             .get(&key)
             .ok_or("工程或字体已改变，请重新取帧后预演")?;
+        // BUG-36：源分段在保存工程时已登记进 editor_sources，后面的 Chromium 启动与
+        // 逐帧渲染是秒级长耗时，不该让周期清理一直等这把读锁。
+        drop(lifecycle);
         let _permit = crate::server::common::processing::transcode::acquire(cancel).await?;
         let mut browser = browser::Browser::launch(cancel).await?;
         let result = async {
@@ -297,7 +300,7 @@ impl Session {
         if cancel.is_cancelled() {
             return Err("画面渲染已取消或超时".into());
         }
-        let _lifecycle = MEDIA_LIFECYCLE.read().await;
+        let lifecycle = MEDIA_LIFECYCLE.read().await;
         let brand = editor::fonts::snapshot(pool, root, project)
             .await
             .map_err(|e| e.to_string())?;
@@ -316,6 +319,8 @@ impl Session {
             self.prepared.insert(key.clone(), value);
         }
         let prepared = self.prepared.get(&key).unwrap();
+        // BUG-36：同上一处，prepare 已登记源分段，长耗时的浏览器准备与渲染不再持锁。
+        drop(lifecycle);
         let _permit = crate::server::common::processing::transcode::acquire(cancel).await?;
         let mut browser = browser::Browser::launch(cancel).await?;
         let result=async{

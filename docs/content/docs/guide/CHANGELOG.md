@@ -57,6 +57,14 @@ top = false
 - 💡 Live Stream Recorder 首个发布版本。
 
 ## 未发布
+- 🔧 修 AutoClip 连通性测试的两条越权/外泄通道：环境变量 key 增加与落盘 key 同等的域变更隔离（改地址后不能拿环境变量 key 去打新地址），请求禁自动重定向、拦截云元数据端点、响应体 8 MiB 硬上限。
+- 🔧 修取帧 SSRF：每跳解析并校验公网地址、固定 DNS、禁 https→http 降级、跨源清空插件敏感头、限 3 跳；HLS 仍拒绝解码。
+- 🔧 缓解媒体生命周期全局锁假死：导出/分析/取帧/预演在长耗时开始前释放读锁，周期清理改为拿不到写锁就跳过本轮（不排写优先队列）；跳过期同步跳过低磁盘暂停判断。源分段由 editor_sources 引用表保护，两条删除路径的 SQL 均已确认排除引用。
+- 🔧 无头 Chromium 回收：Unix 进程组 + Drop killpg，Windows Job 对象 KILL_ON_JOB_CLOSE，并发上限 2。
+- 🔧 核心 crates 健壮性：Actor 关闭超时显式 abort；下载完成信号改广播式 CancellationToken（重复 stop 不再卡 30s）；空上传路径列表不再越界 panic；封面下载加 scheme 白名单/UA/10 MiB 流式上限并移入 blocking 线程池；COS/KODO 分片并发按 1 兜底、3 处 unwrap 改错误返回；YouTube/General 补 kill_on_drop 与探测超时、archive.txt 改数据目录解析。
+- 🔧 场次删除改 BEGIN IMMEDIATE 并在事务内复检 ended_at（原先 deferred BEGIN 在并发写时直接 database is locked，且已重新变活跃的场次会被级联删掉）。
+- 🔧 Fleet 入站 QUIC 加握手并发上限、首帧 64 KiB、心跳采样下溢与条数上限。
+
 - 💡斗鱼 Web 登录 Cookie 支持使用 `LTP0` 与配套 `dy_did` 自动续期，保存调度状态并更新运行中的请求；房间配置可明确继承全局登录、使用独立 Cookie 或匿名取流。说明见[斗鱼登录、Cookie 续期与画质设置](@/docs/tutorials/douyu-cookie-guide.md)。
 - 💡增加画面遮挡编辑器：在真实直播截帧上圈选马赛克、模糊或纯色区域，分段关闭后处理；待遮挡原片不会进入投稿或切片导出。分段时长支持预设、自定义和主播级继承／关闭。
 - 🔧必要遮挡在碎片过滤之前执行，工作台引用而保留的小分段也会完成遮挡。默认不自动合并本地分段；快速合并与后处理脚本说明见[录制分段、画面遮挡与本地合并](@/docs/tutorials/recording-and-masking.md)。

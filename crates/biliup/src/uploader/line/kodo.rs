@@ -78,7 +78,8 @@ impl Kodo {
                     len,
                 ))
             })
-            .buffer_unordered(limit);
+            // limit=0 时 buffer_unordered 永不拉取分块，上传无声挂死；按 1 处理
+            .buffer_unordered(limit.max(1));
         tokio::pin!(stream);
         while let Some((part, _size)) = stream.try_next().await? {
             parts.push(part);
@@ -123,9 +124,8 @@ impl Kodo {
             _ => {
                 let filename = Path::new(&self.bucket.bili_filename)
                     .file_stem()
-                    .unwrap()
-                    .to_str()
-                    .unwrap();
+                    .and_then(|stem| stem.to_str())
+                    .ok_or_else(|| Kind::Custom("KODO 文件名不是有效的 UTF-8".into()))?;
                 // B站限制分P视频标题不能超过80字符，需要截断filename字段
                 let truncated_filename = if filename.chars().count() >= 80 {
                     Video::truncate_title(filename, 80)
@@ -158,4 +158,41 @@ pub struct Bucket {
     uptoken: String,
     key: String,
     fetch_headers: HashMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_kodo() -> Kodo {
+        Kodo {
+            client: StatelessClient::default(),
+            bucket: Bucket {
+                bili_filename: "video.mp4".into(),
+                fetch_url: String::new(),
+                endpoint: String::new(),
+                uptoken: String::new(),
+                key: String::new(),
+                fetch_headers: HashMap::new(),
+            },
+            url: String::new(),
+        }
+    }
+
+    /// BUG-56：limit=0 时 buffer_unordered 永不拉取分块，有分块时上传无声挂死；
+    /// 必须按 1 处理。错误分块流在修复后快速返回 Err，缺陷版会卡到超时。
+    #[tokio::test]
+    async fn zero_upload_limit_does_not_stall_a_nonempty_stream() {
+        let kodo = test_kodo();
+        let stream = futures::stream::iter(vec![Err::<(Vec<u8>, usize), _>(Kind::Custom(
+            "boom".into(),
+        ))]);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            kodo.upload_stream(stream, 0, 0),
+        )
+        .await;
+        assert!(result.is_ok(), "limit=0 不应挂死，应快速返回错误");
+        assert!(result.unwrap().is_err(), "报错分块应让上传返回错误");
+    }
 }

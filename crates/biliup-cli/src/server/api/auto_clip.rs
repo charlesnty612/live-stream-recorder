@@ -36,11 +36,15 @@ pub async fn test_auto_clip(
     State(pool): State<ConnectionPool>,
     Json(form): Json<AutoClipConfig>,
 ) -> Result<Json<ProbeReport>, (StatusCode, Json<ApiError>)> {
+    let env_key = std::env::var(API_KEY_ENV).ok();
     let stored = config.read().unwrap().auto_clip.clone();
     let form = form.normalized().unwrap_or_default();
+    // 环境变量 key 不走掩码恢复，先用同一套域变更规则挡住「改地址就外泄」的通道。
+    settings::guard_env_key_destinations(stored.as_ref(), &form, env_key.clone())
+        .map_err(|message| (StatusCode::BAD_REQUEST, Json(ApiError::new(message))))?;
     let form = settings::restore_masked_keys(stored.as_ref(), form)
         .map_err(|message| (StatusCode::BAD_REQUEST, Json(ApiError::new(message))))?;
-    let targets = Targets::from_config(&form, std::env::var(API_KEY_ENV).ok());
+    let targets = Targets::from_config(&form, env_key);
     let report = probe::run(&probe::client_for(&form), &targets).await;
     info!(
         base_url = ?report.chat_base_url,

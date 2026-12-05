@@ -272,6 +272,34 @@ pub fn restore_masked_keys(
     Ok(merged)
 }
 
+/// 环境变量 key 的域变更隔离：环境变量里的 key 不能在连通性测试里被发往新地址。
+///
+/// `restore_masked_keys` 只保护落盘的 key；环境变量 key 由 `Targets::from_config` 直接注入，
+/// 绕过掩码检查。这里按同样的规则检查：只要环境变量 key 生效，它会被发往的地址集合就必须是
+/// 已保存配置地址集合的子集，否则拒绝，要求用户先用已保存的地址测试或去掉环境变量。
+pub fn guard_env_key_destinations(
+    stored: Option<&AutoClipConfig>,
+    submitted: &AutoClipConfig,
+    env_key: Option<String>,
+) -> Result<(), String> {
+    if env_key.filter(|key| !key.trim().is_empty()).is_none() {
+        return Ok(());
+    }
+    let empty = AutoClipConfig::default();
+    let stored = stored.unwrap_or(&empty);
+    // chat_key_with 里环境变量优先，env key 会发往 chat 地址；转写没单独填 key 时也会发往
+    // 转写地址。这与 chat_key_destinations() 的定义完全一致。
+    if !submitted
+        .chat_key_destinations()
+        .is_subset(&stored.chat_key_destinations())
+    {
+        return Err(
+            "改了接口地址后不能用环境变量里的 key 测试：请先用已保存的地址测试，或去掉环境变量后重新填写 key".into(),
+        );
+    }
+    Ok(())
+}
+
 fn keep(
     original: Option<&String>,
     allowed: &BTreeSet<String>,
@@ -475,6 +503,49 @@ mod tests {
             separate.asr_key_with(Some("sk-from-env".into())).as_deref(),
             Some(ASR_KEY)
         );
+    }
+
+    #[test]
+    fn an_environment_key_cannot_be_sent_to_a_new_base_url() {
+        let saved = stored();
+        let moved = AutoClipConfig {
+            base_url: Some("https://attacker.example/v1".into()),
+            ..saved.clone()
+        };
+        let error = guard_env_key_destinations(Some(&saved), &moved, Some("sk-from-env".into()))
+            .unwrap_err();
+        assert!(error.contains("环境变量"), "{error}");
+
+        // 转写 key 留空时 env key 也会发往转写地址，新增转写地址同样要拒绝
+        let with_asr = AutoClipConfig {
+            asr_api_key: None,
+            asr_base_url: Some("https://attacker-asr.example/v1".into()),
+            ..saved.clone()
+        };
+        assert!(guard_env_key_destinations(
+            Some(&saved),
+            &with_asr,
+            Some("sk-from-env".into())
+        )
+        .is_err());
+
+        // 没保存过任何地址时，env key 不允许测任意新地址
+        assert!(guard_env_key_destinations(
+            None,
+            &moved,
+            Some("sk-from-env".into())
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn an_environment_key_is_allowed_for_the_saved_addresses() {
+        let saved = stored();
+        assert!(guard_env_key_destinations(Some(&saved), &saved, Some("sk-from-env".into()))
+            .is_ok());
+        // 空 key 等于没设置，不触发隔离
+        assert!(guard_env_key_destinations(Some(&saved), &saved, Some(" ".into())).is_ok());
+        assert!(guard_env_key_destinations(Some(&saved), &saved, None).is_ok());
     }
 
     #[test]

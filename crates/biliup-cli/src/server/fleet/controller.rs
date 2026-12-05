@@ -36,7 +36,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
@@ -44,6 +44,12 @@ use url::Url;
 
 /// 心跳曲线在内存里留多久，与 `SystemMonitor` 同口径
 const CURVE_WINDOW_MS: i64 = 5 * 60 * 1000;
+/// 心跳曲线在内存里最多保留的采样条数，防止异常节点刷入海量点撑爆内存（BUG-59）
+const MAX_SAMPLES: usize = 1024;
+/// 未认证首帧 Hello 的最大字节数；认证后的帧仍走 protocol::MAX_FRAME（BUG-59）
+const MAX_HELLO_BYTES: usize = 64 * 1024;
+/// 同时进行的入站握手并发上限，防止未认证连接无限涌入（BUG-59）
+const HANDSHAKE_CONCURRENCY: usize = 64;
 /// 在线节点的 `last_seen_at` / `last_summary` 至多这么久落一次盘
 const PERSIST_EVERY_MS: i64 = 60 * 1000;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -90,6 +96,23 @@ struct LiveNode {
     config_ack: Option<ConfigAck>,
 }
 
+/// 把心跳采样并入曲线：只收比最新一条更新的点，按最新一条往前截 CURVE_WINDOW_MS，
+/// 并限制总条数。用 saturating_sub 防止节点伪造极小时间戳（如 i64::MIN）时
+/// latest - CURVE_WINDOW_MS 下溢 panic（BUG-59）。
+fn merge_samples(samples: &mut VecDeque<Sample>, incoming: Vec<Sample>) {
+    let newest = samples.back().map_or(i64::MIN, |sample| sample.ts);
+    samples.extend(incoming.into_iter().filter(|sample| sample.ts > newest));
+    if let Some(latest) = samples.back().map(|sample| sample.ts) {
+        let cutoff = latest.saturating_sub(CURVE_WINDOW_MS);
+        while samples.front().is_some_and(|sample| sample.ts <= cutoff) {
+            samples.pop_front();
+        }
+    }
+    while samples.len() > MAX_SAMPLES {
+        samples.pop_front();
+    }
+}
+
 impl LiveNode {
     fn accepts_desired_state(&self) -> bool {
         self.proto >= DESIRED_STATE_SINCE
@@ -110,24 +133,7 @@ impl LiveNode {
     fn apply(&mut self, heartbeat: Heartbeat, now: i64) {
         self.summary = Some(Summary::of(&heartbeat));
         self.interval_ms = heartbeat.stats.interval_ms;
-        let newest = self.samples.back().map_or(i64::MIN, |sample| sample.ts);
-        self.samples.extend(
-            heartbeat
-                .stats
-                .samples
-                .into_iter()
-                .filter(|sample| sample.ts > newest),
-        );
-        // 采样时刻是节点的时钟，按最新一条往前截，不受两台机器的时钟差影响
-        if let Some(latest) = self.samples.back().map(|sample| sample.ts) {
-            while self
-                .samples
-                .front()
-                .is_some_and(|sample| sample.ts <= latest - CURVE_WINDOW_MS)
-            {
-                self.samples.pop_front();
-            }
-        }
+        merge_samples(&mut self.samples, heartbeat.stats.samples);
         self.rooms = heartbeat.rooms;
         self.min_free_space = heartbeat.min_free_space;
         self.heartbeat_at = now;
@@ -211,6 +217,8 @@ pub struct Controller {
     local: OnceLock<Arc<LocalNode>>,
     /// 一主一备（[`super::ha`]）；测试里的控制面没有
     ha: OnceLock<Arc<Pairing>>,
+    /// 入站握手并发闸门（BUG-59）
+    handshake: Arc<Semaphore>,
 }
 
 impl Controller {
@@ -251,6 +259,7 @@ impl Controller {
             alert_task: Mutex::default(),
             local: OnceLock::new(),
             ha: OnceLock::new(),
+            handshake: Arc::new(Semaphore::new(HANDSHAKE_CONCURRENCY)),
         });
         let task = tokio::spawn(accept_loop(
             Arc::downgrade(&controller),
@@ -564,6 +573,9 @@ impl Controller {
     }
 
     async fn handle(self: Arc<Self>, incoming: Incoming) {
+        // BUG-59：未认证连接也受并发闸门约束，先拿 permit 再握手。permit 持有到整条
+        // 连接生命周期结束：join 会等节点关流，session 是长连接，这样入站连接数有硬上限。
+        let _permit = self.handshake.clone().acquire_owned().await;
         let connection = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(connection)) => connection,
             Ok(Err(e)) => {
@@ -578,7 +590,9 @@ impl Controller {
         let remote = connection.remote_id();
         let streams = timeout(HANDSHAKE_TIMEOUT, async {
             let (send, mut recv) = connection.accept_bi().await.ok()?;
-            let body = protocol::read_frame_bytes(&mut recv).await.ok()??;
+            // BUG-59：首帧 Hello 尚未认证，只允许 MAX_HELLO_BYTES，避免对端用一个
+            // 声明 4MiB 的长度就把每个未认证连接都钉住一大块内存。
+            let body = read_hello_frame(&mut recv).await?;
             Some((send, recv, body))
         })
         .await;
@@ -1116,6 +1130,21 @@ fn log_outgoing(node: i64, remote: EndpointId, message: &ControllerMessage) {
     );
 }
 
+/// 读取未认证的首帧 Hello，最多 MAX_HELLO_BYTES 字节；认证后的帧仍由
+/// protocol::read_frame_bytes 按 MAX_FRAME 处理（BUG-59）。
+async fn read_hello_frame<R: tokio::io::AsyncRead + Unpin>(recv: &mut R) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await.ok()?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_HELLO_BYTES {
+        return None;
+    }
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await.ok()?;
+    Some(body)
+}
+
 async fn accept_loop(controller: std::sync::Weak<Controller>, endpoint: Endpoint) {
     while let Some(incoming) = endpoint.accept().await {
         let Some(controller) = controller.upgrade() else {
@@ -1129,6 +1158,48 @@ async fn accept_loop(controller: std::sync::Weak<Controller>, endpoint: Endpoint
 mod tests {
     use super::*;
     use crate::server::fleet::ha::sync::{PairEdit, PairMessage, PairSecret, Side, Stamp};
+
+    fn sample(ts: i64) -> Sample {
+        Sample {
+            ts,
+            cpu: 0.0,
+            rx: 0,
+            tx: 0,
+            disk_read_bytes_per_sec: None,
+            disk_write_bytes_per_sec: None,
+        }
+    }
+
+    /// 极小时间戳不得让 latest - CURVE_WINDOW_MS 下溢 panic（BUG-59）
+    #[test]
+    fn merge_samples_does_not_underflow_on_extreme_timestamps() {
+        let mut samples = VecDeque::new();
+        merge_samples(&mut samples, vec![sample(i64::MIN + 1), sample(i64::MIN + 2)]);
+        assert_eq!(samples.len(), 2);
+    }
+
+    /// 采样条数必须有上限，异常节点刷入海量点也不能撑爆内存（BUG-59）
+    #[test]
+    fn merge_samples_bounds_queue_length() {
+        let mut samples = VecDeque::new();
+        let incoming: Vec<_> = (0..(MAX_SAMPLES as i64 + 500))
+            .map(|i| sample(1_000_000 + i))
+            .collect();
+        merge_samples(&mut samples, incoming);
+        assert_eq!(samples.len(), MAX_SAMPLES);
+    }
+
+    /// 未认证首帧超过 64KiB 必须拒绝，且不读取帧体（BUG-59）
+    #[tokio::test]
+    async fn hello_frame_above_limit_is_rejected() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, mut reader) = tokio::io::duplex(4);
+        let oversize = (MAX_HELLO_BYTES + 1) as u32;
+        tokio::spawn(async move {
+            let _ = writer.write_all(&oversize.to_be_bytes()).await;
+        });
+        assert!(read_hello_frame(&mut reader).await.is_none());
+    }
 
     /// 配对同步帧里的配置值与凭据原文在帧日志里抹掉，键名、版本与别的帧照旧
     #[test]

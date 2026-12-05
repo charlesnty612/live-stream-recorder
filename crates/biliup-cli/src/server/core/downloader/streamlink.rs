@@ -258,7 +258,9 @@ impl StreamlinkDownloader {
     pub fn start(&mut self) -> AppResult<StreamOutput> {
         let mut cmd = tools::command("streamlink");
 
-        cmd.args(self.build_base_args()?);
+        // 父任务被取消/异常退出时，streamlink 子进程必须随句柄一起被回收，
+        // 否则会残留孤儿进程继续占端口、拉流（twitch.rs 的同款修复）。
+        cmd.args(self.build_base_args()?).kill_on_drop(true);
 
         // 配置输出模式
         let output = match &self.output_mode {
@@ -595,6 +597,31 @@ async fn spawn_log(
 
 #[cfg(test)]
 mod tests {
+    /// BUG-53：StreamOutput::stop 必须 kill+wait 掉子进程，与 start() 里
+    /// kill_on_drop(true) 一起保证父任务异常退出时不残留孤儿 streamlink 进程。
+    #[tokio::test]
+    async fn stream_output_stop_terminates_and_reaps_the_child() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", "ping", "-n", "60", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut c = tokio::process::Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("启动长运行子进程失败");
+        let mut output = super::StreamOutput::Pipe(child);
+        output.stop().await;
+    }
+
     #[test]
     fn native_container_is_detected_without_trusting_the_configured_suffix() {
         assert_eq!(super::container_from_header(b"FLV\x01"), Some("flv"));

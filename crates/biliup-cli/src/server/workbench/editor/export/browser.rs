@@ -3,7 +3,13 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::{
     net::TcpStream,
     process::{Child, Command},
@@ -21,7 +27,21 @@ pub struct Browser {
     media: Option<super::super::graphic_media::ProjectFrames>,
     context: Option<u64>,
     main_frame: Option<String>,
+    /// BUG-37：持有全局并发额度到浏览器关闭，限制同时在跑的导出渲染器数量。
+    _permit: OwnedSemaphorePermit,
+    #[cfg(unix)]
+    pgid: u32,
+    /// Windows：作业对象句柄按 isize 存储，保证 Browser 仍是 Send——HANDLE 本身是
+    /// *mut c_void 且不实现 Send，直接存字段会让所有跨 await 持有 Browser 的
+    /// tokio::spawn 报 future not Send（BUG-37）。
+    #[cfg(windows)]
+    job: isize,
 }
+
+/// 同时存活的导出渲染器上限；超过后新导出排队等额度（BUG-37）。
+const BROWSER_CONCURRENCY: usize = 2;
+static BROWSER_SEMAPHORE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(BROWSER_CONCURRENCY)));
 
 pub fn executable() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("BILIUP_EDITOR_BROWSER") {
@@ -64,6 +84,11 @@ pub fn executable() -> Result<PathBuf, String> {
 
 impl Browser {
     pub async fn launch(cancel: &CancellationToken) -> Result<Self, String> {
+        // BUG-37：先占一个全局并发额度；等待期间取消能及时打断，避免排队卡死导出。
+        let permit = tokio::select! {
+            _ = cancel.cancelled() => return Err("导出已取消".into()),
+            p = BROWSER_SEMAPHORE.clone().acquire_owned() => p.map_err(|e| e.to_string())?,
+        };
         let profile = tempfile::Builder::new()
             .prefix("biliup-editor-render-")
             .tempdir()
@@ -92,9 +117,20 @@ impl Browser {
             .kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // BUG-37：让浏览器成为新进程组组长，Drop 时 killpg 能把整棵子进程树一起回收，
+            // 只 kill 主进程会留下 Chromium 的 GPU/渲染子进程变孤儿。
+            command.as_std_mut().process_group(0);
+        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("启动工程渲染器失败：{e}"))?;
+        #[cfg(unix)]
+        let pgid = child.id().ok_or("无法获取渲染器进程号")?;
+        #[cfg(windows)]
+        let job = unsafe { create_kill_on_close_job(&child) }? as isize;
         let connect = async {
             let client = reqwest::Client::builder()
                 .no_proxy()
@@ -144,6 +180,11 @@ impl Browser {
             media: None,
             context: None,
             main_frame: None,
+            _permit: permit,
+            #[cfg(unix)]
+            pgid,
+            #[cfg(windows)]
+            job,
         };
         browser.call("Page.enable", json!({})).await?;
         browser.main_frame =
@@ -358,6 +399,102 @@ impl Browser {
     pub async fn close(mut self) {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
-        let _ = self.profile.close();
+        // Browser 实现了 Drop，不能把 profile 移出结构体；就地删除目录，
+        // TempDir 随后的 Drop 会因目录已不存在而无害失败（BUG-37）。
+        let profile = self.profile.path().to_path_buf();
+        let _ = tokio::fs::remove_dir_all(&profile).await;
+    }
+}
+
+/// Windows：把浏览器进程放进带 KILL_ON_JOB_CLOSE 的作业对象。关闭最后一个作业句柄时，
+/// Windows 会终止作业内所有进程——Chromium 的子进程树随之一起回收（BUG-37）。
+#[cfg(windows)]
+unsafe fn create_kill_on_close_job(
+    child: &Child,
+) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JobObjectExtendedLimitInformation,
+    };
+    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+    if job.is_null() {
+        return Err(format!("创建渲染器作业对象失败：{}", std::io::Error::last_os_error()));
+    }
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let ok = SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        &info as *const _ as *const core::ffi::c_void,
+        std::mem::size_of_val(&info) as u32,
+    );
+    if ok == 0 {
+        CloseHandle(job);
+        return Err(format!("设置渲染器作业对象失败：{}", std::io::Error::last_os_error()));
+    }
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+    // tokio::process::Child 在 Windows 上不实现 AsRawHandle，用 pid 打开进程句柄。
+    let pid = child.id().ok_or("无法获取渲染器进程号")?;
+    let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+    if handle.is_null() {
+        CloseHandle(job);
+        return Err(format!("打开渲染器进程失败：{}", std::io::Error::last_os_error()));
+    }
+    let ok = AssignProcessToJobObject(job, handle);
+    // 作业对象自己持有进程引用，这里打开的句柄用完即关，避免泄漏。
+    CloseHandle(handle);
+    if ok == 0 {
+        CloseHandle(job);
+        return Err(format!("把渲染器加入作业对象失败：{}", std::io::Error::last_os_error()));
+    }
+    Ok(job)
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            if self.pgid > 0 {
+                // process_group(0) 让 pgid == 浏览器主进程号；killpg 连同所有子进程回收，
+                // 只 kill 主进程会留下 Chromium 的 GPU/渲染子进程变孤儿（BUG-37）。
+                libc::killpg(self.pgid as i32, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        unsafe {
+            if self.job != 0 {
+                // KILL_ON_JOB_CLOSE：关闭最后一个作业句柄即终止作业内所有进程（BUG-37）。
+                windows_sys::Win32::Foundation::CloseHandle(self.job as windows_sys::Win32::Foundation::HANDLE);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 全局浏览器并发闸门必须有上限且可释放（BUG-37）
+    #[tokio::test]
+    async fn browser_semaphore_bounds_concurrency() {
+        let mut held = Vec::new();
+        for _ in 0..BROWSER_CONCURRENCY {
+            held.push(
+                tokio::time::timeout(
+                    Duration::from_secs(1),
+                    BROWSER_SEMAPHORE.clone().acquire_owned(),
+                )
+                .await
+                .expect("闸门应可获取")
+                .expect("闸门未关闭"),
+            );
+        }
+        assert!(BROWSER_SEMAPHORE.try_acquire().is_err(), "超过上限应被拒绝");
+        drop(held);
+        assert!(BROWSER_SEMAPHORE.try_acquire().is_ok(), "释放后应可再获取");
     }
 }

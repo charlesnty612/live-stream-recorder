@@ -516,7 +516,13 @@ where
     U: Fn(PathBuf) -> Fut,
     Fut: Future<Output = AppResult<Video>>,
 {
-    let path = paths[0].clone();
+    // 后处理/外壳脚本可能产出空路径列表；没有可上传文件时直接跳过，
+    // 不能索引 paths[0] 越界 panic（那个 panic 发生在上传工作流里，会连带
+    // 复位房间、丢失已录分段）。
+    let Some(path) = paths.first().cloned() else {
+        warn!("上传文件列表为空，跳过本次投稿");
+        return;
+    };
     if crate::server::common::processing::masking::is_unmasked(&path) {
         error!(?path, "未遮挡录像禁止上传");
         return;
@@ -1226,6 +1232,33 @@ pub async fn upload(
 mod tests {
     use super::*;
     mod downloaded;
+
+    /// BUG-54：后处理返回空路径列表时 upload_prepared 不能 panic，
+    /// 必须安全地跳过且不动 uploaded。
+    #[tokio::test]
+    async fn upload_prepared_with_no_paths_does_not_panic() {
+        let mut uploaded = UploadedVideos::default();
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&called);
+        upload_prepared(
+            Vec::new(),
+            &|_path: PathBuf| {
+                let flag = Arc::clone(&flag);
+                async move {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err(Report::new(AppError::Custom("不应被调用".into())))
+                }
+            },
+            &mut uploaded,
+        )
+        .await;
+        assert!(
+            !called.load(std::sync::atomic::Ordering::SeqCst),
+            "空路径列表不应触发上传"
+        );
+        assert!(uploaded.videos.is_empty());
+        assert!(uploaded.paths.is_empty());
+    }
 
     mod cleanup;
 

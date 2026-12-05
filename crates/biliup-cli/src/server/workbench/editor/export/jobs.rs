@@ -341,10 +341,14 @@ impl Jobs {
             sqlx::query("UPDATE editor_exports SET phase='preparing',job_json=json_set(job_json,'$.phase','preparing') WHERE id=? AND phase='queued'")
                 .bind(id).execute(&self.pool).await.map_err(|e|e.to_string())?;
             if let Some((_,job))=lock(&self.live).get_mut(&id){job["phase"]=json!("preparing");}
-            let _lifecycle = MEDIA_LIFECYCLE.read().await;
+            let lifecycle = MEDIA_LIFECYCLE.read().await;
             let (mut browser, mut paths) = super::inputs::prepare(
                 &self.pool, &mut document, &options["range"], "export", &cancel,
             ).await?;
+            // BUG-36：素材已加载，源文件由 editor_sources 引用表保护，清理 SQL 不会
+            // 删除正在编辑的源分段。长耗时的图形准备/渲染前立即释放读锁，避免把周期
+            // 清理的写锁饿死导致全站假死。
+            drop(lifecycle);
             // Preserve the original timeline clock through preparation and rendering.
             // The range limits sampled frames; it never creates a retimed project.
             let effects = tempfile::Builder::new()

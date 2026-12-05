@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::fs;
 
 pub struct Youtube {
@@ -186,7 +187,7 @@ impl YoutubeLive {
                     max_height: self.max_resolution,
                     // 直播完成后 yt-dlp 也会写入 archive（对齐 youtube.py:312），
                     // 避免直播结束后同一视频被当作回放重复下载
-                    download_archive: Some(std::path::PathBuf::from("archive.txt")),
+                    download_archive: Some(archive_path()),
                     extra_ytdlp_args: Vec::new(),
                 })),
             }),
@@ -215,9 +216,20 @@ impl YoutubeLive {
             command.arg("--cookies").arg(cookie_file);
         }
 
-        let output = command.args(url_operand(url)).output().await.map_err(|err| {
-            LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
-        })?;
+        // yt-dlp 可能被远端挂住；kill_on_drop 让超时后的子进程随 future 一起
+        // 被 kill，不留孤儿；探测超时避免 check_stream 永久卡住。
+        command.kill_on_drop(true);
+        let output = match tokio::time::timeout(
+            YTDLP_PROBE_TIMEOUT,
+            command.args(url_operand(url)).output(),
+        )
+        .await
+        {
+            Ok(result) => result.map_err(|err| {
+                LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
+            })?,
+            Err(_) => return Err(LiveError::custom("运行 yt-dlp 探测超时")),
+        };
 
         if !output.status.success() {
             return Ok(None);
@@ -227,7 +239,7 @@ impl YoutubeLive {
     }
 
     async fn archive_ids(&self) -> HashSet<String> {
-        fs::read_to_string("archive.txt")
+        fs::read_to_string(archive_path())
             .await
             .unwrap_or_default()
             .lines()
@@ -719,10 +731,30 @@ fn parse_rss_xml(xml: &str) -> Result<Vec<RssEntry>, LiveError> {
     Ok(entries)
 }
 
+/// yt-dlp 下载归档文件的路径。裸 "archive.txt" 依赖启动时的 cwd，且无法与
+/// 数据目录惯例（data/cover、data/index 等）统一；这里统一解析到数据目录下，
+/// 写入（download_archive 选项）与读取（archive_ids）共用同一处。
+fn archive_path() -> std::path::PathBuf {
+    std::path::PathBuf::from("data").join("archive.txt")
+}
+
+/// yt-dlp 探测命令的单次超时：与 general.rs 的探测超时同量级。
+const YTDLP_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// BUG-57：archive 路径统一到数据目录，写入选项与读取函数共用同一处，
+    /// 不再依赖启动 cwd 的裸 "archive.txt"。
+    #[test]
+    fn archive_path_is_under_the_data_directory() {
+        assert_eq!(
+            archive_path(),
+            std::path::PathBuf::from("data").join("archive.txt")
+        );
+    }
 
     async fn keep_entry(entry: Value) -> LiveResult<Option<Value>> {
         Ok(Some(entry))

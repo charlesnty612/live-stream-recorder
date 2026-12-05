@@ -125,6 +125,9 @@ impl Jobs {
             let (mut browser, paths) = super::inputs::prepare_in_slot(
                 &self.pool, &mut saved.document, &Value::Null, "audio", token, &_permit,
             ).await?;
+            // BUG-36：prepare_in_slot 已登记源分段，后面的整段音频测量与浏览器取包络
+            // 是长耗时，释放读锁避免周期清理排队堵塞前台。
+            drop(_lifecycle);
             let result = async {
                 let project_data = &saved.document.project;
                 let sources = browser

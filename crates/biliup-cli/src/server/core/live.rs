@@ -237,7 +237,10 @@ pub fn downloader_runtime(
         {
             streamlink_runtime(stream)
         }
-        DownloaderType::YtDlp | DownloaderType::Ytarchive => ytdlp_runtime(stream, downloader_type),
+        DownloaderType::YtDlp | DownloaderType::Ytarchive => {
+            ytdlp_runtime(stream, downloader_type, proxy)
+        }
+
         _ => DownloaderRuntime::from_type_with_proxy(downloader_type, proxy),
     }
 }
@@ -289,17 +292,33 @@ fn streamlink_platform(platform: &StreamlinkPlatform) -> Platform {
     }
 }
 
-fn ytdlp_runtime(stream: &LiveStream, downloader_type: DownloaderType) -> DownloaderRuntime {
+fn ytdlp_runtime(
+    stream: &LiveStream,
+    downloader_type: DownloaderType,
+    proxy: Option<&str>,
+) -> DownloaderRuntime {
     let cfg = match stream.runtime_options.as_ref() {
-        Some(RuntimeOptions::YtDlp(options)) => ytdlp_config(options, downloader_type),
-        _ => YtDlpConfig {
-            webpage_url: stream.url.clone(),
-            download_url: Some(stream.raw_stream_url.clone()),
-            backend: ytdlp_backend(None, downloader_type),
-            ..Default::default()
-        },
+        Some(RuntimeOptions::YtDlp(options)) => {
+            with_ytdlp_proxy(ytdlp_config(options, downloader_type), proxy)
+        }
+        _ => with_ytdlp_proxy(
+            YtDlpConfig {
+                webpage_url: stream.url.clone(),
+                download_url: Some(stream.raw_stream_url.clone()),
+                backend: ytdlp_backend(None, downloader_type),
+                ..Default::default()
+            },
+            proxy,
+        ),
     };
     DownloaderRuntime::YtDlp(Box::new(YtDlpDownloader::new(cfg)))
+}
+
+/// 把服务端代理透传进 yt-dlp / ytarchive 配置；两条构造分支都走这里，
+/// 防止 proxy 在某个分支被静默丢弃。
+fn with_ytdlp_proxy(mut cfg: YtDlpConfig, proxy: Option<&str>) -> YtDlpConfig {
+    cfg.proxy = proxy.map(str::to_string);
+    cfg
 }
 
 fn ytdlp_config(options: &YtDlpOptions, downloader_type: DownloaderType) -> YtDlpConfig {
@@ -370,6 +389,15 @@ pub fn danmaku_client(
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// BUG-55：proxy 必须透传进 yt-dlp 配置，不能被 downloader_runtime 静默丢弃。
+    #[test]
+    fn ytdlp_config_receives_the_runtime_proxy() {
+        let with = with_ytdlp_proxy(YtDlpConfig::default(), Some("http://127.0.0.1:7890"));
+        assert_eq!(with.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+        let without = with_ytdlp_proxy(YtDlpConfig::default(), None);
+        assert!(without.proxy.is_none());
+    }
 
     fn stream(hint: DownloaderHint) -> LiveStream {
         LiveStream {
