@@ -154,6 +154,48 @@ pub struct ShortVideoService {
     persist_state: Mutex<PersistState>,
 }
 
+const MAX_SHORTVIDEO_REDIRECTS: usize = 5;
+
+fn shortvideo_redirect_allowed(hops: usize, url: &reqwest::Url) -> Result<(), &'static str> {
+    if hops > MAX_SHORTVIDEO_REDIRECTS {
+        return Err("短视频请求重定向次数过多");
+    }
+    let allowed_host = url.host_str().is_some_and(|host| {
+        let h = host.to_ascii_lowercase();
+        biliup::downloader::shortvideo::download::host_allowed(&h)
+            || h == "iesdouyin.com"
+            || h.ends_with(".iesdouyin.com")
+    });
+    if url.scheme() != "https" || !allowed_host {
+        Err("短视频请求重定向到了非白名单目标")
+    } else {
+        Ok(())
+    }
+}
+
+fn build_shortvideo_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
+        )
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            match shortvideo_redirect_allowed(attempt.previous().len(), attempt.url()) {
+                Ok(()) => attempt.follow(),
+                Err(msg) => attempt.error(msg),
+            }
+        }))
+        .build()
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, "短视频客户端构建失败，降级为禁止重定向客户端");
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("fallback no-redirect reqwest client")
+        })
+}
+
 impl ShortVideoService {
     fn new() -> Self {
         let data_dir = std::env::current_dir()
@@ -168,14 +210,8 @@ impl ShortVideoService {
         if let Err(error) = std::fs::create_dir_all(&data_dir) {
             tracing::warn!(%error, "短视频数据目录创建失败");
         }
-        let client = reqwest::Client::builder()
-            .user_agent(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
-            )
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap_or_default();
+        // BUG-05：逐跳校验重定向目标，仅放行 https + 抖音/字节白名单域名，防止 302 跳往内网/元数据。
+        let client = build_shortvideo_client();
 
         // 读取 cookie 时做长度/字段白名单/过期校验，任一失败即视为无 cookie。
         let cookie = load_valid_cookie(&data_dir);
@@ -1863,5 +1899,84 @@ mod p1_02_persist_tests {
         let fresh = Arc::new(RunControl::default());
         assert!(captured.is_stopped(), "旧 run_task 必须感知 superseded 退出");
         assert!(!fresh.is_stopped(), "新 run_task 应继续");
+    }
+
+    #[test]
+    fn shortvideo_redirect_policy_enforces_https_allowlist_and_hop_limit() {
+        for allowed in [
+            "https://www.iesdouyin.com/share/video/1",
+            "https://www.douyin.com/video/1",
+            "https://v11-weba.douyinvod.com/a.mp4",
+        ] {
+            let url = reqwest::Url::parse(allowed).unwrap();
+            for hops in 1..=5 {
+                assert!(
+                    shortvideo_redirect_allowed(hops, &url).is_ok(),
+                    "{allowed} 第 {hops} 跳应放行"
+                );
+            }
+            assert!(
+                shortvideo_redirect_allowed(6, &url).is_err(),
+                "{allowed} 第 6 跳应被上限拦截"
+            );
+        }
+
+        for blocked in [
+            "http://www.douyin.com/video/1",
+            "https://evil.example/x",
+            "http://169.254.169.254/latest/meta-data",
+            "https://127.0.0.1/a",
+        ] {
+            let url = reqwest::Url::parse(blocked).unwrap();
+            assert!(
+                shortvideo_redirect_allowed(1, &url).is_err(),
+                "非白名单目标未被拦截: {blocked}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shortvideo_client_blocks_302_redirect_to_loopback() {
+        use axum::{Router, response::Redirect, routing::get};
+        use std::sync::atomic::AtomicUsize;
+
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = secret_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirect_target = format!("http://{addr}/secret");
+        let app = Router::new()
+            .route(
+                "/hop",
+                get(move || {
+                    let target = redirect_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            )
+            .route(
+                "/secret",
+                get(move || {
+                    let hits = hits_clone.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        "secret"
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let result = build_shortvideo_client()
+            .get(format!("http://{addr}/hop"))
+            .send()
+            .await;
+        assert!(result.is_err(), "302 跳往回环地址必须被重定向策略拦截");
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "拦截后不得请求重定向目标 /secret"
+        );
+        server.abort();
     }
 }

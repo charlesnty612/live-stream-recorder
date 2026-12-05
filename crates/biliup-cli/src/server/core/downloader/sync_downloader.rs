@@ -357,7 +357,9 @@ pub fn build_ffmpeg_args(
     if !pipe_input {
         if !download_config.headers.is_empty() {
             let headers_str = format_ffmpeg_headers(&download_config.headers);
-            args.extend(["-headers".to_string(), headers_str]);
+            if !headers_str.is_empty() {
+                args.extend(["-headers".to_string(), headers_str]);
+            }
         }
         args.extend(["-rw_timeout".to_string(), "20000000".to_string()]);
         if is_hls_url(&download_config.url) {
@@ -401,16 +403,25 @@ pub fn build_streamlink_args(download_config: &DownloadConfig) -> Vec<String> {
         args.push("--http-header".to_string());
         args.push(format!("{key}={value}"));
     }
+    args.push("-O".to_string());
+    args.push("--".to_string());
     args.push(download_config.url.clone());
     args.push("best".to_string());
-    args.push("-O".to_string());
     args
 }
 
 fn format_ffmpeg_headers(headers: &HashMap<String, String>) -> String {
     headers
         .iter()
-        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .filter_map(|(k, v)| {
+            let k: String = k.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            let v: String = v.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            if k.is_empty() {
+                None
+            } else {
+                Some(format!("{k}: {v}\r\n"))
+            }
+        })
         .collect()
 }
 
@@ -734,5 +745,38 @@ mod tests {
             chunks.len(),
             chunk_size
         );
+    }
+
+    #[test]
+    fn streamlink_args_put_stdout_flag_before_end_of_options_and_url() {
+        let config = DownloadConfig {
+            url: "-https://evil.example/live.m3u8".into(),
+            ..Default::default()
+        };
+        let args = build_streamlink_args(&config);
+        let o_pos = args.iter().position(|a| a == "-O").unwrap();
+        let sep_pos = args.iter().position(|a| a == "--").unwrap();
+        let url_pos = args.iter().position(|a| a == &config.url).unwrap();
+        assert!(o_pos < sep_pos && sep_pos + 1 == url_pos);
+    }
+
+    #[test]
+    fn ffmpeg_args_sanitize_headers_and_omit_flag_when_empty() {
+        let config = DownloadConfig {
+            url: "https://example.com/live.flv".into(),
+            headers: HashMap::from([("X-A\r\n".into(), "1\0\n2".into())]),
+            ..Default::default()
+        };
+        let args = build_ffmpeg_args(&config, 10 * 1024 * 1024, false);
+        let idx = args.iter().position(|a| a == "-headers").unwrap();
+        assert_eq!(args[idx + 1], "X-A: 12\r\n");
+
+        let empty_hdr = DownloadConfig {
+            url: "https://example.com/live.flv".into(),
+            headers: HashMap::from([("\r\n\0".into(), "ignored".into())]),
+            ..Default::default()
+        };
+        let empty_args = build_ffmpeg_args(&empty_hdr, 10 * 1024 * 1024, false);
+        assert!(!empty_args.contains(&"-headers".to_string()));
     }
 }
