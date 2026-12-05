@@ -47,6 +47,9 @@
   - `cargo test -p biliup --locked --lib wechat_channels`：10/10 PASS；反向突变（去掉 allowlist 校验）红、恢复绿。
   - `cargo test -p biliup-cli --locked --lib wechat_capture`：7/7 PASS。
   - `cargo test -p biliup --locked --lib shortvideo`：15/15 PASS，含 2 项 bug05_*。
+  - 反向突变补做记录（2026-12-05，提交后补验，使「逐项反向突变」声称属实）：
+    - BUG-05：临时恢复 `extract_url` 任意 http(s) fallback + 放宽 `is_douyin_short_host` 为 `starts_with("v.")||starts_with("v-")`，两项 bug05_* 测试均变红（`bug05_extract_url_rejects_non_douyin_fallback` 收到 `Some("https://v.attacker.com/x")`，`bug05_only_official_short_hosts_follow_redirect` 断言 `!is_douyin_short_host("v.attacker.com")` 失败）；`git checkout` 恢复后均绿。
+    - BUG-08：临时移除 `update_streamer` 的 `canonicalize_url` 校验块，`updating_streamer_rejects_disallowed_url_scheme` 变红（DB 被写成 `javascript:alert(1)`，期望仍为 `https://stuck.example/1`）；`git checkout` 恢复后绿。
   - `cargo test -p biliup-cli --locked --lib ffmpeg_downloader`：14/14 PASS；两项新测试反向突变红、恢复绿。
   - `cargo test -p biliup-cli --locked --lib ytdlp`：`stop_kills_long_running_ytdlp_child` 突变版等满 29.37s 变红、恢复后通过。
   - `cargo test -p biliup-cli --locked --lib streamers`：`updating_streamer_rejects_disallowed_url_scheme` 通过。
