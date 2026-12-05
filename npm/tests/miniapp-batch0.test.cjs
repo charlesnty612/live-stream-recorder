@@ -112,6 +112,18 @@ async function postOpenedFiles(proxy, files, headers) {
   return { status: res.statusCode, json: JSON.parse(res._body || '{}') };
 }
 
+test('BUG-02: opened-file 拒绝无后缀文件凭伪造 extension 登记 token', async () => {
+  const proxy = await makeProxy();
+  const dir = tmpDir();
+  try {
+    const secret = path.join(dir, 'id_rsa');
+    fs.writeFileSync(secret, 'SECRET');
+    const r = await postOpenedFiles(proxy, [{ path: secret, extension: '.mp4' }]);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.tokens, [], '无后缀文件不得凭伪造 extension 签发 token');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('BUG-02: opened-file 拒绝白名单外扩展名（.ssh/id_rsa）', async () => {
   const proxy = await makeProxy();
   const dir = tmpDir();

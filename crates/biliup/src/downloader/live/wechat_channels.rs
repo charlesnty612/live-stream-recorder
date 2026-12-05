@@ -34,6 +34,38 @@ pub const DEFAULT_WHITELIST: &[&str] = &[
 const CHROME_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const CHANNELS_REFERER: &str = "https://channels.weixin.qq.com/";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PROBE_REDIRECTS: usize = 5;
+
+fn check_redirect_target(hops: usize, target: &str) -> Result<(), &'static str> {
+    if hops > MAX_PROBE_REDIRECTS {
+        Err("微信视频号直播流重定向次数过多")
+    } else if !oneshot_stream_url_allowed(target) {
+        Err("微信视频号直播流重定向到了非白名单目标")
+    } else {
+        Ok(())
+    }
+}
+
+static PROBE_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+    std::sync::OnceLock::new();
+
+fn probe_client() -> LiveResult<&'static reqwest::Client> {
+    let result = PROBE_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                match check_redirect_target(attempt.previous().len(), attempt.url().as_str()) {
+                    Ok(()) => attempt.follow(),
+                    Err(msg) => attempt.error(msg),
+                }
+            }))
+            .build()
+            .map_err(|err| format!("微信视频号探测客户端初始化失败: {err}"))
+    });
+    result
+        .as_ref()
+        .map_err(|msg| LiveError::custom(msg.clone()))
+}
 
 /// 一次性直播流解码后的完整信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,11 +236,17 @@ impl LivePlugin for WechatChannels {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| request.name.clone());
 
+        if !oneshot_stream_url_allowed(&stream_url) {
+            return Err(LiveError::custom(
+                "微信视频号直播流地址指向非白名单目标".to_string(),
+            ));
+        }
+
         // 只取 1 字节探测流是否仍可拉，避免把整段直播拉下来。
+        // BUG-04：使用复用且 fail-closed 的探测客户端逐跳复核重定向目标，防止 302 跳转至内网/元数据地址。
         let response = tokio::time::timeout(
             PROBE_TIMEOUT,
-            request
-                .client
+            probe_client()?
                 .get(stream_url.as_str())
                 .header(RANGE, "bytes=0-0")
                 .header(USER_AGENT, CHROME_USER_AGENT)
@@ -404,5 +442,79 @@ mod tests {
             .position(|plugin| plugin.name() == "General")
             .expect("General 必须注册进内置插件表");
         assert!(wechat < general, "WechatChannels 必须排在 General 之前");
+    }
+
+    #[test]
+    fn redirect_policy_allows_whitelisted_up_to_five_hops_and_blocks_ssrf() {
+        for hops in 1..=5 {
+            assert!(
+                check_redirect_target(hops, "https://finder.video.qq.com/a.flv").is_ok(),
+                "白名单域名第 {hops} 跳应允许"
+            );
+        }
+        assert!(
+            check_redirect_target(6, "https://finder.video.qq.com/a.flv").is_err(),
+            "第 6 跳应被上限拦截"
+        );
+        for target in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:8080/a.flv",
+            "https://evil.example/a.flv",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                check_redirect_target(1, target).is_err(),
+                "非白名单目标未被拦截: {target}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_client_blocks_302_redirect_to_loopback() {
+        use axum::{Router, response::Redirect, routing::get};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = secret_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let redirect_target = format!("http://{addr}/secret");
+        let app = Router::new()
+            .route(
+                "/hop",
+                get(move || {
+                    let target = redirect_target.clone();
+                    async move { Redirect::temporary(&target) }
+                }),
+            )
+            .route(
+                "/secret",
+                get(move || {
+                    let hits = hits_clone.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        "secret"
+                    }
+                }),
+            );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let result = probe_client()
+            .unwrap()
+            .get(format!("http://{addr}/hop"))
+            .send()
+            .await;
+        assert!(result.is_err(), "302 跳往回环地址必须被重定向策略拦截");
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "拦截后不得请求重定向目标 /secret"
+        );
+        server.abort();
     }
 }

@@ -57,6 +57,7 @@ top = false
 - 💡 Live Stream Recorder 首个发布版本。
 
 ## 未发布
+- 🔧 [收口加固] MiniApp `dispose()` 前置 `closing` 与 `clearTimeout` 立即打断在途启动；`opened-file` 严格按 `realpath` 真实扩展名校验，拒绝无后缀文件凭请求体伪造扩展名换票；视频号 `check_stream` 与抖音短视频服务客户端改用 fail-closed 逐跳重定向策略（上限 5 跳，仅放行各自白名单域名）；`update_streamer` 前置插件校验并在注册失败时回滚数据库、旧房间监控与旧上传配置；yt-dlp / ytarchive / streamlink / ffmpeg / sync_downloader 补齐 `--` 选项终止符、Header CRLF/NUL 过滤及前导 `-` 相对路径 `./` 防护。
 - 🔧 修 AutoClip 连通性测试的两条越权/外泄通道：环境变量 key 增加与落盘 key 同等的域变更隔离（改地址后不能拿环境变量 key 去打新地址），请求禁自动重定向、拦截云元数据端点、响应体 8 MiB 硬上限。
 - 🔧 修取帧 SSRF：每跳解析并校验公网地址、固定 DNS、禁 https→http 降级、跨源清空插件敏感头、限 3 跳；HLS 仍拒绝解码。
 - 🔧 缓解媒体生命周期全局锁假死：导出/分析/取帧/预演在长耗时开始前释放读锁，周期清理改为拿不到写锁就跳过本轮（不排写优先队列）；跳过期同步跳过低磁盘暂停判断。源分段由 editor_sources 引用表保护，两条删除路径的 SQL 均已确认排除引用。

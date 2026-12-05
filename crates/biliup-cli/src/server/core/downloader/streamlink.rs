@@ -249,6 +249,7 @@ impl StreamlinkDownloader {
         } else {
             &self.url
         };
+        args.push("--".to_string());
         args.push(streamlink_cli_url(url));
         args.push("best".to_string());
         Ok(args)
@@ -266,7 +267,7 @@ impl StreamlinkDownloader {
         let output = match &self.output_mode {
             OutputMode::Pipe => {
                 let cli_url = streamlink_cli_url(&self.url);
-                cmd.args([&cli_url, "best", "-O"]);
+                cmd.args(["-O", "--", &cli_url, "best"]);
                 cmd.stdout(Stdio::piped());
 
                 let child = cmd.spawn().change_context(AppError::Unknown)?;
@@ -280,6 +281,7 @@ impl StreamlinkDownloader {
                     &port.to_string(),
                     "--player-external-http-interface",
                     "localhost",
+                    "--",
                     &cli_url,
                     "best",
                 ]);
@@ -764,5 +766,19 @@ mod tests {
                 .any(|w| w[0] == "--progress" && w[1] == "force"),
             "expected --progress force in args: {args:?}"
         );
+    }
+
+    #[test]
+    fn build_file_args_inserts_end_of_options_before_url() {
+        let downloader = StreamlinkDownloader::new(
+            "-evil-flag".to_string(),
+            Platform::Generic,
+        );
+        let args = downloader
+            .build_file_args(&download_config("-evil-flag"), "/tmp/out.flv.part")
+            .unwrap();
+        let sep = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args[sep + 1], "-evil-flag");
+        assert_eq!(args[sep + 2], "best");
     }
 }

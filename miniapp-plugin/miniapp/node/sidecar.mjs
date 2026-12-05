@@ -139,7 +139,7 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
   }
 
   function stopPolling() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   }
 
   // BUG-38：setTimeout 尾递归替代 setInterval，避免 probeReady（最长约 4.7s）
@@ -295,9 +295,10 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
 
   // dispose 精准回收：先标记 closing → 关 stdin 优雅退出 1.1–1.2s → 超时进程树强杀。
   function dispose() {
+    // 必须在进入串行队列前置位 closing，才能立刻打断在途的 start()/restart()（如 freePort 等待）。
+    closing = true;
+    stopPolling();
     return serializeTask(async () => {
-      closing = true;
-      stopPolling();
       await stopCurrentChild();
     });
   }

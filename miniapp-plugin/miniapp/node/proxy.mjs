@@ -118,7 +118,8 @@ export function createProxy(deps) {
       } catch { continue; }
       // 扩展名白名单必须在 realpath 之后判定，否则符号链接（clip.mp4 → secret.txt）
       // 可用白名单后缀绕过，读取任意文件（BUG-02）。
-      const ext = (extname(real) || f.extension || '').toLowerCase();
+      // 严格只认真实路径扩展名，避免无后缀文件（如 id_rsa）凭请求体伪造 f.extension 拿到死 token。
+      const ext = extname(real).toLowerCase();
       if (!OPENED_FILE_EXTS.has(ext)) continue;
       const token = randomBytes(32).toString('hex');
       openedFiles.set(token, { path: real, ext, expiresAt: clock() + OPENED_FILE_TTL_MS });

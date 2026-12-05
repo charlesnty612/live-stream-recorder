@@ -290,6 +290,8 @@ impl YouTubeDownloader {
             .download_url
             .as_ref()
             .unwrap_or(&self.cfg.webpage_url);
+        // BUG-08：位置 URL 前插入 -- 终止选项解析，防止以 - 开头的 URL 被当选项注入。
+        args.push(OsString::from("--"));
         args.push(OsString::from(url));
         args
     }
@@ -364,6 +366,33 @@ impl YouTubeDownloader {
         Ok(paths)
     }
 
+    fn build_ytarchive_args(&self, base: &std::path::Path, suffix: &str) -> Vec<OsString> {
+        let mut args = vec![
+            OsString::from("--threads"),
+            OsString::from(self.cfg.yta_threads.to_string()),
+            // ytarchive appends its own extension; --output is a basename.
+            OsString::from("--output"),
+            OsString::from(base.to_string_lossy().replace('%', "%%")),
+            OsString::from("--add-metadata"),
+        ];
+        if suffix == "mkv" {
+            args.push(OsString::from("--mkv"));
+        }
+        if let Some(cookie) = &self.cfg.cookies_file {
+            args.push(OsString::from("--cookies"));
+            args.push(cookie.as_os_str().to_os_string());
+        }
+        if let Some(proxy) = &self.cfg.proxy {
+            args.push(OsString::from("--proxy"));
+            args.push(OsString::from(proxy));
+        }
+        args.extend(self.cfg.extra_yta_args.iter().map(OsString::from));
+        args.push(OsString::from("--"));
+        args.push(OsString::from(&self.cfg.webpage_url));
+        args.push(OsString::from("best"));
+        args
+    }
+
     async fn run_ytarchive(&self) -> AppResult<Vec<PathBuf>> {
         fs::create_dir_all(&self.cfg.working_dir)
             .await
@@ -389,25 +418,10 @@ impl YouTubeDownloader {
             )));
         }
         let mut cmd = tools::command(&self.cfg.ytarchive_bin);
-        cmd.arg("--threads")
-            .arg(self.cfg.yta_threads.to_string())
-            // ytarchive appends its own extension; --output is a basename.
-            .arg("--output")
-            .arg(base.to_string_lossy().replace('%', "%%"))
-            .arg("--add-metadata");
-        if suffix == "mkv" {
-            cmd.arg("--mkv");
+        for arg in self.build_ytarchive_args(&base, suffix) {
+            cmd.arg(arg);
         }
-        if let Some(cookie) = &self.cfg.cookies_file {
-            cmd.arg("--cookies").arg(cookie);
-        }
-        if let Some(proxy) = &self.cfg.proxy {
-            cmd.arg("--proxy").arg(proxy);
-        }
-        cmd.args(&self.cfg.extra_yta_args)
-            .arg(&self.cfg.webpage_url)
-            .arg("best")
-            .kill_on_drop(true);
+        cmd.kill_on_drop(true);
         if self.stopped.load(Ordering::Relaxed) {
             return Ok(Vec::new());
         }
@@ -744,5 +758,28 @@ mod tests {
             }
             assert!(completed_paths(&serde_json::to_string(&path).unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn ytdlp_and_ytarchive_insert_end_of_options_before_url() {
+        let downloader = YouTubeDownloader::new(DownloadConfig {
+            ytdlp_bin: "yt-dlp".into(),
+            webpage_url: "--exec=evil".into(),
+            ..Default::default()
+        });
+        let ytdlp_args = downloader.build_args("best", "manifest.txt");
+        let ytdlp_sep = ytdlp_args
+            .iter()
+            .position(|a| a.to_str() == Some("--"))
+            .unwrap();
+        assert_eq!(ytdlp_args[ytdlp_sep + 1].to_str(), Some("--exec=evil"));
+
+        let yta_args = downloader.build_ytarchive_args(std::path::Path::new("out"), "mp4");
+        let yta_sep = yta_args
+            .iter()
+            .position(|a| a.to_str() == Some("--"))
+            .unwrap();
+        assert_eq!(yta_args[yta_sep + 1].to_str(), Some("--exec=evil"));
+        assert_eq!(yta_args[yta_sep + 2].to_str(), Some("best"));
     }
 }

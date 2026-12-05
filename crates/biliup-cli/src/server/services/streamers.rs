@@ -6,7 +6,7 @@ use crate::server::errors::{AppError, AppResult};
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::infrastructure::context::{Stage, WorkerStatus};
 use crate::server::infrastructure::models::live_streamer::{InsertLiveStreamer, LiveStreamer};
-use crate::server::infrastructure::repositories::{del_streamer, get_upload_config};
+use crate::server::infrastructure::repositories::{del_streamer, get_streamer, get_upload_config};
 use crate::server::infrastructure::service_register::ServiceRegister;
 use biliup::downloader::live::UrlResolution;
 use error_stack::{Report, ResultExt};
@@ -205,12 +205,17 @@ pub async fn update_streamer(
             ))));
         }
     }
+    if services.managers.plugin_for(&streamer.url).await.is_none() {
+        return Err(AddRoomError::UnsupportedUrl(streamer.url).into());
+    }
+    let id = streamer.id;
+    let previous = get_streamer(&services.pool, id).await.ok();
+    let previous_upload_config = get_upload_config(&services.pool, id).await.ok().flatten();
     let streamer = streamer
         .update_all_fields(&services.pool)
         .await
         .change_context(AppError::Unknown)?;
 
-    let id = streamer.id;
     let paused = services
         .managers
         .get_room_by_id(id)
@@ -221,9 +226,18 @@ pub async fn update_streamer(
                 WorkerStatus::Pause
             )
         });
+    let upload_config = match get_upload_config(&services.pool, id).await {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            if let Some(prev) = previous {
+                if let Err(rollback) = prev.update_all_fields(&services.pool).await {
+                    error!(id, %rollback, "读取上传配置失败后回滚主播 DB 行失败");
+                }
+            }
+            return Err(err);
+        }
+    };
     services.managers.del_room(id).await;
-
-    let upload_config = get_upload_config(&services.pool, id).await?;
 
     let worker = services.worker(streamer.clone(), upload_config);
     if paused {
@@ -231,10 +245,28 @@ pub async fn update_streamer(
             .change_status(Stage::Download, WorkerStatus::Pause)
             .await;
     }
-    services
-        .managers
-        .add_room(worker)
-        .await?;
+    if let Err(err) = services.managers.add_room(worker).await {
+        // BUG-08：新监控注册失败时回滚数据库并恢复旧房间监控与旧上传配置，避免库与内存分叉。
+        if let Some(prev) = previous {
+            match prev.update_all_fields(&services.pool).await {
+                Ok(restored) => {
+                    let prev_worker = services.worker(restored, previous_upload_config);
+                    if paused {
+                        prev_worker
+                            .change_status(Stage::Download, WorkerStatus::Pause)
+                            .await;
+                    }
+                    if let Err(restore_err) = services.managers.add_room(prev_worker).await {
+                        error!(id, %restore_err, "更新主播失败后恢复旧房间监控失败");
+                    }
+                }
+                Err(rollback_err) => {
+                    error!(id, %rollback_err, "更新主播失败后回滚主播 DB 行失败");
+                }
+            }
+        }
+        return Err(err.into());
+    }
 
     info!(id = id, paused, "successfully update live streamers");
     Ok(streamer)
@@ -704,6 +736,35 @@ mod tests {
         };
         assert!(update_streamer(&f.services, edited).await.is_err());
         assert_eq!(saved(&f.services.pool, added.id).await.unwrap().url, added.url);
+    }
+
+    /// BUG-08：更新为不支持的 URL 时必须在动库/删房前拦截，保留原 DB 行、原房间监控及暂停状态。
+    #[tokio::test]
+    async fn updating_streamer_to_unsupported_url_keeps_db_and_monitor_intact() {
+        let f = fixture().await;
+        let added = add_streamer(&f.services, insert("https://stuck.example/1"))
+            .await
+            .unwrap();
+        toggle_pause(&f.services.managers, added.id).await.unwrap();
+
+        let edited = LiveStreamer {
+            url: "https://unsupported.example/1".to_string(),
+            remark: "改坏".to_string(),
+            ..added.clone()
+        };
+        assert!(update_streamer(&f.services, edited).await.is_err());
+
+        let db_row = saved(&f.services.pool, added.id).await.unwrap();
+        assert_eq!(db_row.url, added.url);
+        assert_eq!(db_row.remark, added.remark);
+
+        let room = f.services.managers.get_room_by_id(added.id).await.unwrap();
+        assert_eq!(room.live_streamer.url, added.url);
+        assert_eq!(room.live_streamer.remark, added.remark);
+        assert!(matches!(
+            *room.downloader_status.read().unwrap(),
+            WorkerStatus::Pause
+        ));
     }
 
     /// 保存设置不能清掉暂停状态，改个备注后仍保持暂停。

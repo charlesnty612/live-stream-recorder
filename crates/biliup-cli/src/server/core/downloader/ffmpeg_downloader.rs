@@ -159,12 +159,10 @@ impl FfmpegDownloader {
         // -headers: 设置HTTP请求头，格式为"Key: Value\r\n"
         // 用于传递User-Agent、Cookie等信息
         if !download_config.headers.is_empty() {
-            let headers_str = download_config
-                .headers
-                .iter()
-                .map(|(k, v)| format!("{}: {}\r\n", k, v))
-                .collect::<String>();
-            args.extend(["-headers".to_string(), headers_str]);
+            let headers_str = sanitize_ffmpeg_headers(&download_config.headers);
+            if !headers_str.is_empty() {
+                args.extend(["-headers".to_string(), headers_str]);
+            }
         }
 
         // -rw_timeout: 读写超时时间（微秒）
@@ -228,7 +226,7 @@ impl FfmpegDownloader {
         let args = self.build_ffmpeg_args_external_segment(&download_config);
         let output_file = download_config.generate_output_filename(&download_config.suffix);
 
-        let part_file = format!("{}.part", output_file.display());
+        let part_file = safe_ffmpeg_output_arg(format!("{}.part", output_file.display()));
         let mut cmd = tools::ffmpeg_command();
         cmd.args(&args)
             .arg(&part_file)
@@ -297,13 +295,14 @@ impl FfmpegDownloader {
     ) -> AppResult<DownloadStatus> {
         let args = self.build_ffmpeg_args_internal_segment(&download_config);
 
+        let output_template = safe_ffmpeg_output_arg(format!(
+            "{}.{}.part",
+            download_config.recorder.external_filename_template(),
+            download_config.suffix
+        ));
         let mut cmd = tools::ffmpeg_command();
         cmd.args(&args)
-            .arg(format!(
-                "{}.{}.part",
-                download_config.recorder.external_filename_template(),
-                download_config.suffix
-            ))
+            .arg(&output_template)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -374,6 +373,29 @@ impl FfmpegDownloader {
             Some(255) => Ok(DownloadStatus::StreamEnded),
             err => Ok(DownloadStatus::Error(format!("FFmpeg error: {err:?}"))),
         }
+    }
+}
+
+fn sanitize_ffmpeg_headers(headers: &std::collections::HashMap<String, String>) -> String {
+    headers
+        .iter()
+        .filter_map(|(k, v)| {
+            let k: String = k.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            let v: String = v.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            if k.is_empty() {
+                None
+            } else {
+                Some(format!("{k}: {v}\r\n"))
+            }
+        })
+        .collect()
+}
+
+fn safe_ffmpeg_output_arg(raw: String) -> String {
+    if !std::path::Path::new(&raw).is_absolute() && raw.starts_with('-') {
+        format!("./{raw}")
+    } else {
+        raw
     }
 }
 
@@ -790,5 +812,46 @@ mod tests {
             let external_args = external().build_ffmpeg_args_external_segment(&config);
             assert_eq!(value_of(&external_args, "-to").as_deref(), Some(duration));
         }
+    }
+
+    #[test]
+    fn ffmpeg_headers_strip_crlf_and_nul_and_omit_empty_flag() {
+        let mut cfg = config(None, None);
+        cfg.url = "https://example.com/live.flv".to_string();
+        cfg.headers.insert(
+            "X-Test\r\nInjected".to_string(),
+            "val\r\nX-Evil: 1\0".to_string(),
+        );
+        let args = external().build_ffmpeg_args_external_segment(&cfg);
+        let headers = value_of(&args, "-headers").expect("应生成 -headers");
+        assert_eq!(headers, "X-TestInjected: valX-Evil: 1\r\n");
+
+        let mut empty_cfg = config(None, None);
+        empty_cfg.url = "https://example.com/live.flv".to_string();
+        empty_cfg
+            .headers
+            .insert("\r\n\0".to_string(), "value".to_string());
+        let empty_args = external().build_ffmpeg_args_external_segment(&empty_cfg);
+        assert!(
+            !empty_args.contains(&"-headers".to_string()),
+            "全控制字符 key 过滤后不应传入空 -headers"
+        );
+    }
+
+    #[test]
+    fn safe_ffmpeg_output_arg_prefixes_only_relative_leading_dash() {
+        assert_eq!(
+            safe_ffmpeg_output_arg("-bad.flv.part".to_string()),
+            "./-bad.flv.part"
+        );
+        assert_eq!(
+            safe_ffmpeg_output_arg("normal.flv.part".to_string()),
+            "normal.flv.part"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            safe_ffmpeg_output_arg("/tmp/-ok.flv.part".to_string()),
+            "/tmp/-ok.flv.part"
+        );
     }
 }
