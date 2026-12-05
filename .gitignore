@@ -86,3 +86,7 @@ cilps/
 /.phase0-logs/
 /.publish-probe/
 /dist-miniapp/
+
+# 本地 worktree 与内部交接文档（不入库）
+/.worktrees/
+/HANDOFF_*.md

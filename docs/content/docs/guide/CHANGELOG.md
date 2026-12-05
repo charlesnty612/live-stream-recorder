@@ -134,7 +134,7 @@ top = false
 - 🔧 [Batch 3 / BUG-49] 短视频 `RunControl {cancelled, superseded}` 显式传参 + 锁序调整，堵住 retry 与旧 run_task 的取控竞态；有单测，**无真实下载并发集成测试**。
 - 🔧 [Batch 3 / BUG-50] 短视频 enqueue 的 images 分支推进 seq，消除与 audio `seq=1` 的覆盖冲突。
 - 💡 [Batch 3] 新增/更新 17 个 Rust 测试（测试总数 1409→1426）；110 个 Batch 3 相关测试在 Batch 3 树全部通过。核心安全项（BUG-24/27/29/31/33）反向突变在 compaction 前完成（缺陷版变红、恢复变绿），本会话未重做。
-- ⚠️ [Batch 3] 验证缺口：`cargo test --workspace --locked` 同口径实测——基线 2 次均 1396 passed / 2 failed（仅 external_emoji ×2）；Batch 3 完整样本 2 次，1 次 1411 passed / 4 failed（fleet + editor 超时）、1 次 1413 passed / 2 failed（通过），另 1 次 cancel（出现 4 FAILED 无汇总）。fleet（30s Elapsed）/ editor（90s 超时）为超时型 flaky，**同一棵树同一命令结果不一致，判定为负载敏感 flaky，非确定性回归**；基线样本少，不能完全排除 Batch 3 新增测试提高 flaky 概率。基线本身也红，方案「保持全绿」在本机从未可达。详见 `HANDOFF_2026-12-05_Batch3_后端鉴权与稳定性修复.md`。
+- ⚠️ [Batch 3] 验证缺口：`cargo test --workspace --locked` 同口径实测——基线 2 次均 1396 passed / 2 failed（仅 external_emoji ×2）；Batch 3 完整样本 2 次，1 次 1411 passed / 4 failed（fleet + editor 超时）、1 次 1413 passed / 2 failed（通过），另 1 次 cancel（出现 4 FAILED 无汇总）。fleet（30s Elapsed）/ editor（90s 超时）为超时型 flaky，**同一棵树同一命令结果不一致，判定为负载敏感 flaky，非确定性回归**；基线样本少，不能完全排除 Batch 3 新增测试提高 flaky 概率。基线本身也红，方案「保持全绿」在本机从未可达。
 
 ## 1.2.1
 **Full Changelog**:[v1.2.0...v1.2.1](https://github.com/biliup/biliup/compare/v1.2.0...v1.2.1)
