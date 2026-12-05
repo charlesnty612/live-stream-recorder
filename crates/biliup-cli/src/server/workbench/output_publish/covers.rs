@@ -298,12 +298,14 @@ pub async fn frame(
     output_id: i64,
     at_ms: i64,
 ) -> Result<Cover> {
-    let _lifecycle = super::MEDIA_LIFECYCLE.read().await;
+    let lifecycle = super::MEDIA_LIFECYCLE.read().await;
     let output = super::output(pool, jobs, kind, output_id).await?;
     if at_ms < 0 || at_ms >= output.duration_ms {
         return Err(invalid("截帧位置超出成片时长"));
     }
     let stamp = super::file_stamp(&output.path).await?;
+    // BUG-36：已读取成片路径与文件戳（截帧后会再次复核 file_stamp），排队与 FFmpeg 截帧前释放读锁。
+    drop(lifecycle);
     let cancel = CancellationToken::new();
     let _cancel = cancel.clone().drop_guard();
     let _permit = tokio::time::timeout(

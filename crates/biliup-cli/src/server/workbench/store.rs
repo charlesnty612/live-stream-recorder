@@ -912,6 +912,62 @@ mod tests {
         assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
     }
 
+    /// 合集自身的 stream_sessions.ended_at 非空，但尾成员在写事务内被重开（ended_at=NULL）时，
+    /// 必须按尾成员口径拒绝删除；尾成员重新结束后才允许删除（BUG-58）。
+    #[tokio::test]
+    async fn delete_session_rechecks_group_tail_ended_at_inside_write_txn() {
+        let (_dir, pool) = fixture().await;
+        let s1 = ended_source(&pool).await;
+        let s2 = ended_source(&pool).await;
+        let group_id = ended_source(&pool).await;
+        sqlx::query("UPDATE stream_sessions SET kind='group' WHERE id=?")
+            .bind(group_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_group_members(group_session_id, source_session_id, ordinal, offset_ms)
+             VALUES (?, ?, 0, 0), (?, ?, 1, 1000)",
+        )
+        .bind(group_id)
+        .bind(s1)
+        .bind(group_id)
+        .bind(s2)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut reconnect = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let pool_bg = pool.clone();
+        let deleting = tokio::spawn(async move { delete_session(&pool_bg, group_id).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        sqlx::query("UPDATE stream_sessions SET ended_at=NULL WHERE id=?")
+            .bind(s2)
+            .execute(&mut *reconnect)
+            .await
+            .unwrap();
+        reconnect.commit().await.unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
+            .await
+            .expect("delete_session 不应长期挂起")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeleteSessionOutcome::NotEnded,
+            "尾成员重新变活跃的合集不得删除"
+        );
+        assert!(session(&pool, group_id).await.unwrap().is_some(), "合集记录必须仍在");
+
+        close_session(&pool, s2, 3_000).await.unwrap();
+        assert_eq!(
+            delete_session(&pool, group_id).await.unwrap(),
+            DeleteSessionOutcome::Deleted
+        );
+        assert!(session(&pool, group_id).await.unwrap().is_none());
+    }
+
     /// 真正已结束且无引用的场次仍可正常删除，修复没有堵死正常删除路径。
     #[tokio::test]
     async fn delete_session_still_removes_ended_session() {

@@ -269,7 +269,7 @@ async fn update_processed_path(
     danmaku: Option<&Path>,
 ) -> AppResult<()> {
     use crate::server::workbench::{index, segment_path};
-    let _lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
+    let lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
         .write()
         .await;
     let from = segment_path(from).to_string_lossy().into_owned();
@@ -299,6 +299,8 @@ async fn update_processed_path(
         .bind(&to).bind(ctx.id()).bind(&to).bind(ctx.id()).execute(&mut *tx).await
         .change_context(AppError::Unknown)?;
     tx.commit().await.change_context(AppError::Unknown)?;
+    // BUG-36：DB 事务已提交，索引重建需扫描大文件磁盘 I/O，提前释放全局写锁避免阻塞全站读写。
+    drop(lifecycle);
     // Transcoding changes byte offsets. Rebuild only after the recorder's
     // shared ready barrier settled; indexes from the original are removed.
     let refreshed = tokio::task::spawn_blocking(move || index::refresh(&to_path, true)).await;

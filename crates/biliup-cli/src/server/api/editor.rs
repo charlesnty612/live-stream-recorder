@@ -97,10 +97,13 @@ pub async fn recent_thumb(
     Path((project, id)): Path<(i64, String)>,
     request: axum::extract::Request,
 ) -> Response {
-    let _lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
+    let lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
         .read()
         .await;
-    match editor::recent_media::thumbnail_source(&pool, project, &id).await {
+    let resolved = editor::recent_media::thumbnail_source(&pool, project, &id).await;
+    // BUG-36：元数据路径已解析，缩略图生成与文件流发送前释放读锁。
+    drop(lifecycle);
+    match resolved {
         Ok((path, source)) => serve_media(&jobs, path, source, "thumb", request).await,
         Err(error) => response::<()>(Err(error)),
     }
@@ -958,15 +961,17 @@ pub async fn media(
     Query(query): Query<MediaQuery>,
     request: axum::extract::Request,
 ) -> Response {
-    let _lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
+    let lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
         .read()
         .await;
     if kind == "proxy" {
-        return match jobs
+        let file = jobs
             .editor_proxies
             .file(id, &media, query.v.as_deref())
-            .await
-        {
+            .await;
+        // BUG-36：proxy 路径已解析，文件流发送前释放读锁。
+        drop(lifecycle);
+        return match file {
             Ok(path) => match tower_http::services::ServeFile::new(path)
                 .oneshot(request)
                 .await
@@ -988,11 +993,13 @@ pub async fn media(
             Err(error) => response::<()>(Err(error)),
         };
     }
-    let (path, source) =
-        match editor::media::version(&pool, id, &media, query.path.as_deref()).await {
-            Ok(value) => value,
-            Err(error) => return response::<()>(Err(error)),
-        };
+    let resolved = editor::media::version(&pool, id, &media, query.path.as_deref()).await;
+    // BUG-36：版本路径已解析，缩略图/波形生成与文件流发送前释放读锁。
+    drop(lifecycle);
+    let (path, source) = match resolved {
+        Ok(value) => value,
+        Err(error) => return response::<()>(Err(error)),
+    };
     serve_media(&jobs, path, source, &kind, request).await
 }
 
@@ -1002,10 +1009,13 @@ pub async fn session_media(
     Path((id, media, kind)): Path<(i64, String, String)>,
     request: axum::extract::Request,
 ) -> Response {
-    let _lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
+    let lifecycle = crate::server::workbench::retention::MEDIA_LIFECYCLE
         .read()
         .await;
-    match editor::media::session_source(&pool, id, &media).await {
+    let resolved = editor::media::session_source(&pool, id, &media).await;
+    // BUG-36：路径已解析，90s 媒体探测与波形/缩略图生成前释放读锁。
+    drop(lifecycle);
+    match resolved {
         Ok((path, source)) if kind == "probe" => {
             let source = editor::MediaSource::Recording(source);
             let result = tokio::time::timeout(
