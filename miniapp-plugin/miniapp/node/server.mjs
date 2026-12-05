@@ -37,7 +37,9 @@ export async function start(context) {
 
   const configStore = createConfigStore(dataDir);
   const eventHub = createEventHub((u, o) => fetch(u, o), log);
-  const engine = createEngineManager({ context: { ...context, dataDir }, configStore, log, fetchImpl: (u, o) => fetch(u, o) });
+  // BUG-38：engine/proxy 日志统一走 eventHub.log，先脱敏再入环，便于 /_miniapp/diagnostics 排障。
+  const sharedLog = (level, message, fields) => eventHub.log(level, message, fields);
+  const engine = createEngineManager({ context: { ...context, dataDir }, configStore, log: sharedLog, fetchImpl: (u, o) => fetch(u, o) });
 
   const activeSockets = new Set();
   const registerSocket = (s) => { if (s && !s.destroyed) activeSockets.add(s); };
@@ -49,7 +51,7 @@ export async function start(context) {
     getConnection: () => engine.getConnection(),
     configStore,
     eventHub,
-    log,
+    log: sharedLog,
     clientRoot: CLIENT_ROOT,
     isClosing: () => closing,
     registerSocket,

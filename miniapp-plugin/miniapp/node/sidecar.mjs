@@ -72,19 +72,29 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
   let remoteHeaders = {};
   let cap = null;
 
-  const cfg = configStore.raw();
-  mode = cfg.mode === 'remote' ? 'remote' : 'sidecar';
-
-  function setRemoteAuth() {
-    remoteHeaders = {};
-    const r = cfg.remote || {};
-    if (mode !== 'remote') return;
-    if (r.authMode === 'token' && r.token) {
-      remoteHeaders.authorization = 'Bearer ' + r.token;
-    }
-    // auth 模式的账号登录由前端在远端页面完成，Node 透传 Cookie；不在此处存明文口令。
+  // BUG-12：start/restart/dispose 串行化，避免重叠拉起泄漏旧子进程。
+  let transitionLock = Promise.resolve();
+  function serializeTask(fn) {
+    const next = transitionLock.then(fn, fn);
+    transitionLock = next.catch(() => {});
+    return next;
   }
-  setRemoteAuth();
+
+  // BUG-13：mode/remote 每次切换都从 configStore 重读，修复「初始化快照一次导致切换无效」。
+  function refreshConfig() {
+    const raw = configStore.raw() || {};
+    mode = raw.mode === 'remote' ? 'remote' : 'sidecar';
+    remoteHeaders = {};
+    if (mode === 'remote') {
+      const r = raw.remote || {};
+      if (r.authMode === 'token' && r.token) {
+        remoteHeaders.authorization = 'Bearer ' + r.token;
+      }
+      // auth 模式的账号登录由前端在远端页面完成，Node 透传 Cookie；不在此处存明文口令。
+    }
+    return raw;
+  }
+  refreshConfig();
 
   function update(patch) {
     status = { ...status, ...patch };
@@ -128,25 +138,63 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
     });
   }
 
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  // BUG-38：setTimeout 尾递归替代 setInterval，避免 probeReady（最长约 4.7s）
+  // 在 400ms 间隔下叠出十余个在途探测；await 后复查 closing 防止关闭窗口更新状态。
   function startPolling() {
     if (pollTimer) return;
-    pollTimer = setInterval(async () => {
-      if (closing || !baseUrl) return;
-      if (status.ready) return;
+    const tick = async () => {
+      if (closing || !baseUrl) { stopPolling(); return; }
+      if (status.ready) { stopPolling(); return; }
       const ok = await probeReady();
+      if (closing) return;
       if (ok) {
         update({ ready: true, lastError: '' });
         log('info', 'engine ready at ' + baseUrl);
-        clearInterval(pollTimer); pollTimer = null;
+        stopPolling();
+        return;
       }
-    }, 400);
+      pollTimer = setTimeout(tick, 400);
+    };
+    pollTimer = setTimeout(tick, 0);
+  }
+
+  // 优雅停旧进程 → 等退出 → 超时强杀进程树。restart 与 dispose 共用。
+  async function stopCurrentChild() {
+    if (!child || !childPid) return;
+    const proc = child;
+    const pid = childPid;
+    try { proc.stdin?.end(); } catch { /* ignore */ }
+    try { proc.stdin?.destroy(); } catch { /* ignore */ }
+    await Promise.race([
+      new Promise((resolve) => proc.once('exit', resolve)),
+      sleep(1150),
+    ]);
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    try {
+      if (process.platform === 'win32') {
+        const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8' });
+        log('info', 'taskkill result: ' + (r.stdout || r.stderr || '').trim().slice(0, 160));
+      } else {
+        try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+      }
+    } catch (e) {
+      log('warn', 'force kill failed: ' + (e?.message || e));
+    }
+    await sleep(150);
   }
 
   async function startSidecar() {
-    const binary = findBinary(dataDir, configStore.raw().binaryPath, log);
+    if (closing) return; // BUG-12：入口检查 closing
+    const cfg = refreshConfig();
+    const binary = findBinary(dataDir, cfg.binaryPath, log);
     if (!binary) { update({ lastError: 'biliup binary not found' }); return; }
     cap = detectCapabilities(binary, log);
     port = await freePort();
+    if (closing) return; // BUG-12：await freePort 后复查 closing，避免关闭后拉起孤儿进程
     token = randomBytes(32).toString('hex');
     baseUrl = 'http://127.0.0.1:' + port;
     mkdirSync(dataDir, { recursive: true });
@@ -159,13 +207,14 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
     const env = { ...process.env };
     env.AMOEBA_DATA_DIR = dataDir;
     env.AMOEBA_DESKTOP_TOKEN = token;
-    if (configStore.raw().ffmpegPath) env.AMOEBA_FFMPEG_PATH = configStore.raw().ffmpegPath;
-    if (configStore.raw().renderToolsDir) env.AMOEBA_RENDER_TOOLS_DIR = configStore.raw().renderToolsDir;
+    if (cfg.ffmpegPath) env.AMOEBA_FFMPEG_PATH = cfg.ffmpegPath;
+    if (cfg.renderToolsDir) env.AMOEBA_RENDER_TOOLS_DIR = cfg.renderToolsDir;
     // 令牌只经 env.AMOEBA_DESKTOP_TOKEN 注入，biliup server 无 --desktop-token 参数。
 
     const isWin = process.platform === 'win32';
+    let proc;
     try {
-      child = spawn(binary, args, {
+      proc = spawn(binary, args, {
         env,
         windowsHide: true,
         detached: !isWin, // Unix 下成为进程组 leader，便于 kill(-pid)
@@ -175,17 +224,20 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
       update({ lastError: 'spawn failed: ' + (e?.message || e) });
       return;
     }
-    childPid = child.pid;
+    child = proc;
+    childPid = proc.pid;
     update({ pid: childPid, mode: 'sidecar', capabilities: cap });
     let stderr = '';
-    child.stderr?.on('data', (buf) => {
+    proc.stderr?.on('data', (buf) => {
       const s = buf.toString('utf8');
       stderr = (stderr + s).slice(-4000);
       log('warn', 'engine stderr: ' + s.trim().slice(0, 300));
     });
-    child.stdout?.on('data', () => { /* drain */ });
-    child.on('error', (e) => update({ lastError: 'child error: ' + (e?.message || e) }));
-    child.on('exit', (code, sig) => {
+    proc.stdout?.on('data', () => { /* drain */ });
+    proc.on('error', (e) => update({ lastError: 'child error: ' + (e?.message || e) }));
+    proc.on('exit', (code, sig) => {
+      // BUG-12：旧进程 exit 回调不得误伤新拉起的进程。
+      if (child !== proc) return;
       if (!closing) update({ ready: false, pid: null, lastError: 'engine exited code=' + code + ' sig=' + (sig || '') });
       child = null; childPid = null;
     });
@@ -194,13 +246,13 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
   }
 
   function startRemote() {
-    const r = configStore.raw().remote || {};
+    const r = (configStore.raw() || {}).remote || {};
     if (!r.baseUrl) { update({ lastError: 'remote baseUrl not configured' }); return; }
     try {
       const u = new URL(r.baseUrl);
       if (!['http:', 'https:'].includes(u.protocol)) throw new Error('unsupported protocol');
       baseUrl = u.toString().replace(/\/$/, '');
-      setRemoteAuth();
+      refreshConfig();
       update({ mode: 'remote', ready: true, lastError: '' });
       log('info', 'remote mode configured: ' + baseUrl + ' auth=' + (r.authMode || 'none'));
     } catch (e) {
@@ -208,47 +260,46 @@ export function createEngineManager({ context, configStore, log, fetchImpl }) {
     }
   }
 
-  // start 不阻塞 10s 门禁：仅登记状态，实际拉起/探活在异步流程中进行。
+  // 让出一次 macrotask（check 阶段），使 poll 阶段已排队的连接先被处理；
+  // startSidecar 内 detectCapabilities 的 spawnSync 最多同步阻塞 8s，不能抢在就绪探测前。
+  const yieldMacrotask = () => new Promise((r) => setImmediate(r));
+
+  // start 不阻塞 10s 门禁：仅登记状态，实际拉起/探活在串行状态机中进行。
   function start() {
-    if (mode === 'remote') startRemote();
-    else {
-      update({ mode: 'sidecar', ready: false });
-      // 让 start 先返回，下一拍再拉起子进程（不阻塞监听）。
-      setImmediate(() => { startSidecar().catch((e) => update({ lastError: String(e) })); });
-    }
+    return serializeTask(async () => {
+      if (closing) return;
+      if (mode === 'remote') startRemote();
+      else {
+        update({ mode: 'sidecar', ready: false });
+        await yieldMacrotask();
+        if (closing) return;
+        await startSidecar();
+      }
+    }).catch((e) => update({ lastError: String(e) }));
   }
 
+  // BUG-12/13：restart 先停旧进程并等退出，再重读 config（使 mode 切换与 remote.token 更新生效）。
   function restart() {
-    baseUrl = '';
-    update({ ready: false, lastError: '' });
-    if (mode === 'remote') startRemote();
-    else setImmediate(() => { startSidecar().catch((e) => update({ lastError: String(e) })); });
+    return serializeTask(async () => {
+      if (closing) return;
+      await stopCurrentChild();
+      stopPolling();
+      baseUrl = '';
+      update({ ready: false, lastError: '' });
+      const raw = refreshConfig();
+      if (mode === 'remote') startRemote();
+      else { await yieldMacrotask(); if (closing) return raw; await startSidecar(); }
+      return raw;
+    }).catch((e) => update({ lastError: String(e) }));
   }
 
   // dispose 精准回收：先标记 closing → 关 stdin 优雅退出 1.1–1.2s → 超时进程树强杀。
-  async function dispose() {
-    closing = true;
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    if (!child || !childPid) return;
-    const pid = childPid;
-    const proc = child;
-    // 第一步：关闭 stdin 触发优雅退出（Phase 0 版会读 EOF 收尾）。
-    try { proc.stdin?.end(); } catch { /* ignore */ }
-    try { proc.stdin?.destroy(); } catch { /* ignore */ }
-    await sleep(1150);
-    if (proc.exitCode !== null || proc.signalCode !== null) return;
-    // 第二步：进程树强杀兜底，确保 2 秒内清空。
-    try {
-      if (process.platform === 'win32') {
-        const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8' });
-        log('info', 'taskkill result: ' + (r.stdout || r.stderr || '').trim().slice(0, 160));
-      } else {
-        try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
-      }
-    } catch (e) {
-      log('warn', 'force kill failed: ' + (e?.message || e));
-    }
-    await sleep(150);
+  function dispose() {
+    return serializeTask(async () => {
+      closing = true;
+      stopPolling();
+      await stopCurrentChild();
+    });
   }
 
   return { start, restart, dispose, getStatus, getConnection };

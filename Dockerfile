@@ -27,6 +27,12 @@ FROM python:3.13-slim-trixie AS biliup
 ENV TZ="Asia/Shanghai" LANG="C.UTF-8" LANGUAGE="C.UTF-8" LC_ALL="C.UTF-8"
 RUN pip3 install --no-cache-dir "yt-dlp>=2025.7.21" "streamlink>=7.5.0"
 EXPOSE 19159/tcp
+# BUG-39：非 root 用户须在 VOLUME 声明前完成 /opt 属主设置；
+# VOLUME 之后的构建步骤对 /opt 的改动会被丢弃，运行时卷会回到 root:root。
+RUN set -eux; \
+	groupadd -g 1000 biliup; \
+	useradd -u 1000 -g biliup -d /opt biliup; \
+	chown -R biliup:biliup /opt
 VOLUME /opt
 COPY --from=binary-builder /biliup/target/release/biliup /usr/local/bin/biliup
 COPY --from=binary-builder /biliup/crates/biliup-cli/assets/render-tools /usr/local/bin/render-tools
@@ -94,7 +100,6 @@ RUN set -eux; \
 			/usr/local/doc \
 			/usr/local/man; \
 		rm -rf \
-			/usr/local/bin/ffprobe \
 			/usr/local/bin/ffplay; \
 		rm -rf \
 			ffmpeg*; \
@@ -112,6 +117,8 @@ RUN set -eux; \
 		/var/log/* \
 	;
 
+# BUG-39：默认以非特权用户运行（用户与 /opt 属主已在 VOLUME 前配置）。
+USER biliup
 WORKDIR /opt
 
 ENTRYPOINT ["biliup"]

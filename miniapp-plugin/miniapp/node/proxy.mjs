@@ -3,6 +3,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, extname, normalize, isAbsolute } from 'node:path';
@@ -43,6 +44,45 @@ function send(res, status, body, headers = {}) {
 
 function json(res, status, obj, extra = {}) {
   send(res, status, JSON.stringify(obj), { 'content-type': 'application/json; charset=utf-8', ...extra });
+}
+
+// BUG-15：按 RFC 7230 合并同名多值头（cookie 用 '; '，其余用 ', '；set-cookie 保持数组）。
+function mergeHeader(headers, key, value) {
+  const k = key.toLowerCase();
+  if (!(k in headers)) { headers[k] = value; return; }
+  const prev = headers[k];
+  if (Array.isArray(prev)) headers[k] = prev.concat(value);
+  else headers[k] = prev + (k === 'cookie' ? '; ' : ', ') + value;
+}
+
+// BUG-15：从上游响应头中剔除 Connection 提名头（逐跳头），set-cookie 不合并。
+function hopByHopNames(headers) {
+  const names = new Set();
+  const conn = headers.connection || headers.Connection;
+  if (Array.isArray(conn)) conn.forEach((v) => String(v).split(',').forEach((n) => names.add(n.trim().toLowerCase())));
+  else if (typeof conn === 'string') conn.split(',').forEach((n) => names.add(n.trim().toLowerCase()));
+  return names;
+}
+
+// BUG-16：流式发送辅助函数，挂 stream.on('error') 与 res.on('close') 防连接泄漏。
+function streamFile(res, file, opts) {
+  const stream = createReadStream(file, opts);
+  stream.on('error', () => { try { if (!res.headersSent) res.statusCode = 404; res.end(); } catch { /* ignore */ } });
+  res.on('close', () => { try { if (!res.writableEnded) stream.destroy(); } catch { /* ignore */ } });
+  stream.pipe(res);
+}
+
+// BUG-16：解析 Range，支持 bytes=-500（后缀）与 bytes=100-、bytes=100-200。
+function parseRange(range, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range || '');
+  if (!m || (!m[1] && !m[2])) return null;
+  let start, end;
+  if (!m[1]) { const n = parseInt(m[2], 10); start = Math.max(0, size - n); end = size - 1; }
+  else { start = parseInt(m[1], 10); end = m[2] ? parseInt(m[2], 10) : size - 1; }
+  if (isNaN(start)) start = 0;
+  if (isNaN(end) || end >= size) end = size - 1;
+  if (start > end || start >= size || size === 0) return { invalid: true, size };
+  return { start, end, size };
 }
 
 export function createProxy(deps) {
@@ -123,29 +163,23 @@ export function createProxy(deps) {
     res.statusCode = 200;
     res.setHeader('content-type', ct);
     res.setHeader('x-miniapp-proxy', '1');
-    // 支持静态资源 Range。
-    const range = req.headers.range;
+    // 支持静态资源 Range（BUG-16：后缀 bytes=-500 与流式错误/关闭处理）。
     const size = statSync(file).size;
-    if (typeof range === 'string' && /^bytes=\d*-\d*$/.test(range)) {
-      const parts = range.slice(6).split('-');
-      let start = parts[0] ? parseInt(parts[0], 10) : 0;
-      let end = parts[1] ? parseInt(parts[1], 10) : size - 1;
-      if (isNaN(start)) start = 0;
-      if (isNaN(end) || end >= size) end = size - 1;
-      if (start > end || start >= size) {
-        res.statusCode = 416;
-        res.setHeader('content-range', 'bytes */' + size);
-        return res.end();
-      }
+    const r = parseRange(req.headers.range, size);
+    if (r && r.invalid) {
+      res.statusCode = 416;
+      res.setHeader('content-range', 'bytes */' + size);
+      return res.end();
+    }
+    if (r) {
       res.statusCode = 206;
-      res.setHeader('content-range', 'bytes ' + start + '-' + end + '/' + size);
+      res.setHeader('content-range', 'bytes ' + r.start + '-' + r.end + '/' + size);
       res.setHeader('accept-ranges', 'bytes');
-      res.setHeader('content-length', String(end - start + 1));
-      createReadStream(file, { start, end }).pipe(res);
-      return;
+      res.setHeader('content-length', String(r.end - r.start + 1));
+      return streamFile(res, file, { start: r.start, end: r.end });
     }
     res.setHeader('content-length', String(size));
-    createReadStream(file).pipe(res);
+    return streamFile(res, file);
   }
 
   // 控制接口纵深防御（BUG-02/03）：回环 Host + 严格同源 Origin。
@@ -229,21 +263,17 @@ export function createProxy(deps) {
       res.statusCode = 200;
       res.setHeader('content-type', ct);
       res.setHeader('x-miniapp-proxy', '1');
-      const range = req.headers.range;
-      if (typeof range === 'string' && /^bytes=\d*-\d*$/.test(range)) {
-        const parts = range.slice(6).split('-');
-        let start = parts[0] ? parseInt(parts[0], 10) : 0;
-        let end = parts[1] ? parseInt(parts[1], 10) : size - 1;
-        if (isNaN(end) || end >= size) end = size - 1;
-        if (start > end || start >= size) { res.statusCode = 416; res.setHeader('content-range', 'bytes */' + size); return res.end(); }
+      const r = parseRange(req.headers.range, size);
+      if (r && r.invalid) { res.statusCode = 416; res.setHeader('content-range', 'bytes */' + size); return res.end(); }
+      if (r) {
         res.statusCode = 206;
-        res.setHeader('content-range', 'bytes ' + start + '-' + end + '/' + size);
+        res.setHeader('content-range', 'bytes ' + r.start + '-' + r.end + '/' + size);
         res.setHeader('accept-ranges', 'bytes');
-        res.setHeader('content-length', String(end - start + 1));
-        return createReadStream(entry.path, { start, end }).pipe(res);
+        res.setHeader('content-length', String(r.end - r.start + 1));
+        return streamFile(res, entry.path, { start: r.start, end: r.end });
       }
       res.setHeader('content-length', String(size));
-      return createReadStream(entry.path).pipe(res);
+      return streamFile(res, entry.path);
     }
     return json(res, 404, { error: 'unknown control endpoint' });
   }
@@ -254,12 +284,14 @@ export function createProxy(deps) {
     const isHttps = target.protocol === 'https:';
     const transport = isHttps ? https : http;
     const headers = {};
+    // BUG-15：请求侧完整剔除逐跳头（含 Connection 提名），并按 RFC 合并同名多值头。
+    const reqHop = hopByHopNames(req.headers);
     for (let i = 0; i < req.rawHeaders.length; i += 2) {
       const k = req.rawHeaders[i].toLowerCase();
       const v = req.rawHeaders[i + 1];
-      if (k === 'host' || k === 'connection') continue;
+      if (HOP_BY_HOP.has(k) || reqHop.has(k)) continue;
       if (k === 'accept-encoding') continue; // 让上游按自身默认压缩，避免我们要解压
-      headers[k] = v;
+      mergeHeader(headers, k, v);
     }
     if (conn.mode === 'sidecar') {
       // 模式 A：内部令牌 + 内部 Host；严禁任何转发头（匹配 files.rs direct_local）。
@@ -283,9 +315,12 @@ export function createProxy(deps) {
     };
     const up = transport.request(opts, (ures) => {
       res.statusCode = ures.statusCode || 502;
+      // BUG-15：响应侧完整剔除逐跳头（含 Connection 提名头），防止逐跳头泄漏到客户端。
+      const respHop = hopByHopNames(ures.headers);
       for (const [k, v] of Object.entries(ures.headers)) {
-        if (HOP_BY_HOP.has(k.toLowerCase())) continue;
-        if (Array.isArray(v)) res.setHeader(k, v);
+        const kl = k.toLowerCase();
+        if (HOP_BY_HOP.has(kl) || respHop.has(kl)) continue;
+        if (Array.isArray(v)) res.setHeader(k, v); // set-cookie 等保持数组，不合并
         else res.setHeader(k, v);
       }
       // 模式 B：剥离 Set-Cookie 的 Domain/Secure 以便 127.0.0.1 接收。
@@ -302,6 +337,8 @@ export function createProxy(deps) {
       else try { res.end(); } catch { /* ignore */ }
     });
     req.on('error', () => { try { up.destroy(); } catch { /* ignore */ } });
+    // BUG-15：客户端提前断开时销毁上游连接，避免 SSE/大文件传输后上游连接泄漏。
+    res.on('close', () => { if (!res.writableEnded) { try { up.destroy(); } catch { /* ignore */ } } });
     req.pipe(up); // 请求体流式上行（POST/PUT）
   }
 
@@ -316,8 +353,11 @@ export function createProxy(deps) {
       return;
     }
     const target = new URL(conn.baseUrl);
-    const port = target.port || (target.protocol === 'https:' ? 443 : 80);
-    const upstream = net.connect(Number(port), target.hostname, () => {
+    const isHttps = target.protocol === 'https:';
+    const port = Number(target.port || (isHttps ? 443 : 80));
+    // BUG-14：https 上游改用 tls.connect（原实现用 net.connect，远端 https WS 必失败）。
+    const onConnect = () => {
+      clearTimeout(connectTimer);
       const headers = [];
       const skip = new Set(['host', 'connection', 'upgrade', ...FORWARDED]);
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
@@ -327,7 +367,11 @@ export function createProxy(deps) {
         headers.push(k + ': ' + req.rawHeaders[i + 1]);
       }
       if (conn.mode === 'sidecar') headers.push('x-desktop-token: ' + (conn.token || ''));
-      else headers.push('x-forwarded-for: 127.0.0.1');
+      else {
+        // BUG-14：remote 模式注入完整 remoteHeaders（含 authorization），原实现只发 x-forwarded-for。
+        headers.push('x-forwarded-for: 127.0.0.1');
+        for (const [k, v] of Object.entries(conn.remoteHeaders || {})) headers.push(k + ': ' + v);
+      }
       const requestLine = req.method + ' ' + req.url + ' HTTP/1.1\r\n';
       const headText =
         'Host: ' + target.host + '\r\n' +
@@ -336,13 +380,19 @@ export function createProxy(deps) {
         headers.join('\r\n') + '\r\n\r\n';
       upstream.write(requestLine + headText);
       if (head && head.length) upstream.write(head); // 完整写入 head
-    });
+    };
+    const upstream = isHttps
+      ? tls.connect({ host: target.hostname, port, servername: target.hostname }, onConnect)
+      : net.connect(port, target.hostname, onConnect);
+    // BUG-14：连接超时兜底，避免上游不可达时半开连接永久挂起。
+    const connectTimer = setTimeout(() => { try { upstream.destroy(); } catch { /* ignore */ } }, 8000);
     registerSocket?.(upstream); registerSocket?.(socket);
-    const cleanup = () => { unregisterSocket?.(upstream); unregisterSocket?.(socket); };
+    const cleanup = () => { clearTimeout(connectTimer); unregisterSocket?.(upstream); unregisterSocket?.(socket); };
+    // BUG-14：双端 close/error 均销毁对端，防止单边泄漏。
     upstream.on('error', () => { try { socket.destroy(); } catch { /* ignore */ } cleanup(); });
     socket.on('error', () => { try { upstream.destroy(); } catch { /* ignore */ } cleanup(); });
-    upstream.on('close', cleanup);
-    socket.on('close', cleanup);
+    upstream.on('close', () => { try { socket.destroy(); } catch { /* ignore */ } cleanup(); });
+    socket.on('close', () => { try { upstream.destroy(); } catch { /* ignore */ } cleanup(); });
     upstream.pipe(socket);
     socket.pipe(upstream);
   }
@@ -352,7 +402,9 @@ export function createProxy(deps) {
     if (isClosing?.()) { try { res.destroy(); } catch { /* ignore */ } return; }
     let url;
     try { url = new URL(req.url, 'http://localhost'); } catch { return send(res, 400, 'bad request'); }
-    const pathname = url.pathname;
+    // BUG-15/16：路由判定前安全解码，防止 %5Fminiapp / %2e%2e 等编码绕过白名单与目录穿越守卫。
+    let pathname = url.pathname;
+    try { pathname = decodeURIComponent(pathname); } catch { /* 非法编码保留原值，最终落入 404 */ }
 
     // 1) /__mavis/ 前缀归宿主所有：不注册拦截、绝不 SPA 回退吞掉。
     if (pathname.startsWith('/__mavis/')) {

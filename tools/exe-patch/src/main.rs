@@ -269,11 +269,15 @@ fn self_check(
             );
             Ok(())
         }
-        Err(error) => Err(format!(
-            "self-check failed: patch '{0}' does not restore the new exe ({error}); \
-             refusing to leave a bad patch behind as a success",
-            patch_path.display()
-        )),
+        Err(error) => {
+            // BUG-17：自检失败立即删掉坏补丁，避免坏补丁被当成成功产物发布。
+            let _ = fs::remove_file(patch_path);
+            Err(format!(
+                "self-check failed: patch '{0}' does not restore the new exe ({error}); \
+                 removed the bad patch",
+                patch_path.display()
+            ))
+        }
     }
 }
 
@@ -284,8 +288,14 @@ struct ApplyReport {
     sha256: String,
 }
 
+/// BUG-17：解压上限。显式 --expect-size 由调用方负责；未提供时，
+/// 即便补丁帧声明了超大还原大小也不得超过 1 GiB（防声明伪造绕过默认上限）。
+fn effective_apply_limit(expect_size: Option<u64>, declared_size: Option<u64>) -> u64 {
+    expect_size.unwrap_or_else(|| declared_size.unwrap_or(DEFAULT_APPLY_LIMIT).min(DEFAULT_APPLY_LIMIT))
+}
+
 /// 流式还原（M32）：解压输出边解边写盘、边写边算 sha256，校验前不物化全文。
-/// 上限优先级：--expect-size > 补丁帧声明的还原大小 > 默认 1 GiB；
+/// 上限优先级：--expect-size > min(补丁帧声明的还原大小, 1 GiB) > 默认 1 GiB；
 /// 超过上限立即中止并删掉已写出的部分文件。
 fn apply_to(
     old_path: &Path,
@@ -320,9 +330,7 @@ fn apply_to(
 
     // 补丁帧头声明的还原大小（pack 写 pledged size）：读前 64 字节帧头即可判定。
     let declared_size = patch_declared_size(patch_path)?;
-    let limit = expect_size
-        .or(declared_size)
-        .unwrap_or(DEFAULT_APPLY_LIMIT);
+    let limit = effective_apply_limit(expect_size, declared_size);
 
     let file = File::open(patch_path)
         .map_err(|e| format!("open patch '{}': {e}", patch_path.display()))?;
@@ -505,6 +513,29 @@ mod tests {
         let result = apply_to(&old, &patch, &out, None, Some(16), true);
         assert!(result.is_err(), "炸弹应被上限拦住：{result:?}");
         assert!(!out.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bug17_declared_size_is_capped_without_expect_size() {
+        // BUG-17：未传 --expect-size 时，补丁帧伪造超大 declared_size 也不得突破 1 GiB。
+        assert_eq!(effective_apply_limit(None, Some(2 * DEFAULT_APPLY_LIMIT)), DEFAULT_APPLY_LIMIT);
+        assert_eq!(effective_apply_limit(None, None), DEFAULT_APPLY_LIMIT);
+        // 正常小尺寸声明按声明值（仍不超过上限）。
+        assert_eq!(effective_apply_limit(None, Some(1024)), 1024);
+        // 显式 --expect-size 由调用方负责，保留原值。
+        assert_eq!(effective_apply_limit(Some(2 * DEFAULT_APPLY_LIMIT), Some(1024)), 2 * DEFAULT_APPLY_LIMIT);
+    }
+
+    #[test]
+    fn bug17_self_check_failure_removes_bad_patch() {
+        // BUG-17：自检失败的坏补丁必须删除，不能作为成功产物留在发布目录。
+        let dir = test_dir("selfcheck-fail");
+        let (old, _new, patch) = roundtrip_pair(&dir);
+        write_bytes(&patch, b"not a valid zstd frame");
+        let result = self_check(&old, &patch, &"0".repeat(64), 10);
+        assert!(result.is_err(), "坏补丁自检应失败：{result:?}");
+        assert!(!patch.exists(), "自检失败必须删掉坏补丁");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -3,15 +3,25 @@
 import { randomUUID } from 'node:crypto';
 
 const RING_SIZE = 200;
-const SECRET_RE = /(?:authorization|x-desktop-token|x-biliup-auth|cookie|set-cookie|token|appPassword|secret)[:=]?\s*[^\s,;]+/gi;
+// BUG-38：显式匹配 (?:Bearer|Basic)\s+ 前缀，避免把 authorization: Bearer <token>
+// 只脱敏到 'authorization: Bearer' 而把真令牌留在日志里。
+// 字段值分支把可选 scheme 一并吞入，整段替换。
+const SECRET_RE = /(?:authorization|x-desktop-token|x-biliup-auth|cookie|set-cookie|token|appPassword|secret)\s*[:=]?\s*(?:(?:Bearer|Basic)\s+)?[^\s,;]+|(?:Bearer|Basic)\s+[^\s,;]+/gi;
 
 export function redact(text) {
   if (typeof text !== 'string') return String(text);
   return text.replace(SECRET_RE, (m) => {
-    const sep = m.match(/[:=]/) ? m.match(/[:=]/)[0] : ':';
-    return m.split(sep)[0] + sep + '***';
+    // 裸 scheme（Basic/Bearer + 凭据）分支：先判前缀，避免凭据里的 '=' / ':' 被误当分隔符。
+    const scheme = m.match(/^(Bearer|Basic)\s+/i);
+    if (scheme) return scheme[1] + ' ***';
+    const sep = m.match(/[:=]/);
+    if (sep) return m.slice(0, m.indexOf(sep[0]) + 1) + '***';
+    return m.split(/\s+/)[0] + ' ***';
   });
 }
+
+// BUG-38：有界去重集合，避免重复广播历史事件且防止无界增长。
+const SEEN_IDS_LIMIT = 500;
 
 export function createEventHub(fetchImpl, logFn) {
   const ring = [];
@@ -20,6 +30,8 @@ export function createEventHub(fetchImpl, logFn) {
   let pollTimer = null;
   let targetResolver = null;
   let stopped = false;
+  let polling = false; // BUG-38：同步置位，堵住 startPolling 重入窗口
+  const seenIds = new Set();
 
   function log(level, message, fields) {
     const entry = {
@@ -78,26 +90,44 @@ export function createEventHub(fetchImpl, logFn) {
       const items = Array.isArray(data) ? data : (data?.events || data?.items || []);
       for (const ev of items) {
         const id = ev?.id ?? ev?.ts ?? Date.now();
-        if (lastEventId == null || String(id) !== String(lastEventId)) {
-          broadcast({ type: 'activity', ...ev, id });
-          lastEventId = id;
+        const key = String(id);
+        // BUG-38：单 ID 去重 + 有界 seenIds，避免反复广播历史事件与无界增长。
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        if (seenIds.size > SEEN_IDS_LIMIT) {
+          const oldest = seenIds.values().next().value;
+          if (oldest !== undefined) seenIds.delete(oldest);
         }
+        broadcast({ type: 'activity', ...ev, id });
+        lastEventId = id;
       }
     } catch (e) {
       log('warn', 'activity-events poll failed: ' + (e?.message || e));
     }
   }
 
+  // BUG-38：setTimeout 尾递归替代 setInterval，保证前一拍完成后才排下一拍，防并发堆积。
+  let pollIntervalMs = 3000;
+  async function pollLoop() {
+    if (stopped) return;
+    await pollOnce();
+    if (stopped) return;
+    pollTimer = setTimeout(pollLoop, pollIntervalMs);
+  }
+
   function startPolling(resolver, intervalMs = 3000) {
     targetResolver = resolver;
-    if (pollTimer) return;
-    pollTimer = setInterval(pollOnce, intervalMs);
-    pollOnce();
+    pollIntervalMs = intervalMs;
+    if (polling || stopped) return; // 同步标志，避免首次 pollOnce 未完成时的重入
+    polling = true;
+    stopped = false;
+    pollLoop();
   }
 
   function stop() {
     stopped = true;
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    polling = false;
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     for (const res of clients) { try { res.end(); } catch { /* ignore */ } }
     clients.clear();
   }

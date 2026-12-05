@@ -90,6 +90,13 @@ top = false
 - 🔧 [Batch 1 / BUG-08 部分] `update_streamer` 写库前统一走 URL scheme 白名单校验，拒绝 `javascript:`/`file:` 等非流地址入库；`--` 参数终止符、Header CRLF 过滤与 `add_room` 失败回滚仍未实现。
 - 🔧 [Batch 1 / BUG-09] CLI 下载把远端 title 代入输出模板前先转义 strftime 占位符并清洗路径非法字符，避免 title 含 `../` 写文件到任意目录或含 `%` 让 chrono/ffmpeg 展开崩坏。
 - 💡 [Batch 1] 新增 BUG-04/05/06/07/08/09 内联 Rust 回归测试，逐项反向突变验证（缺陷版变红、恢复后变绿）；全门禁 `gates.mjs --full` 14/14 PASS，前端 typecheck 与 MiniApp 构建通过。
+- 🔧 [Batch 2 / BUG-12/13] Sidecar 的 start/restart/dispose 改为串行状态机；restart 先停旧进程再重读配置，切换 mode 与更新 remote.token 立即生效；旧进程 exit 不再误伤新进程；拉起前让出事件循环避免 spawnSync 阻塞就绪探测；探活改 setTimeout 尾递归。
+- 🔧 [Batch 2 / BUG-14/15/16] WS 反代 https 上游改用 tls.connect 并注入完整 remote 凭据、加连接超时与双端销毁；HTTP 反代完整剔除逐跳头、按 RFC 合并多值头、客户端断开即销毁上游；静态/opened-file 流式发送挂错误与关闭回调，修正 `bytes=-500` 后缀 Range；路由判定前安全解码路径防编码绕过。
+- 🔧 [Batch 2 / BUG-38] 日志脱敏显式覆盖 Bearer/Basic 且防 base64 内 '=' 误判；事件与探活两处轮询改 setTimeout 尾递归防并发堆积；有界去重避免重复广播；engine/proxy 日志统一走脱敏环。
+- 🔧 [Batch 2 / BUG-17] exe-patch 无 --expect-size 时补丁声明大小也不得超 1 GiB（防声明伪造绕过解压上限）；自检失败立即删除坏补丁。
+- 🔧 [Batch 2 / BUG-39] Dockerfile 保留 ffprobe（仅删 ffplay），改以非 root 用户运行（用户与 /opt 属主在 VOLUME 声明前配置）。
+- 💡 [Batch 2] 新增 `npm/tests/miniapp-batch2.test.cjs`（11 项，含 start/restart 非阻塞行为测试）；核心项反向突变变红、恢复后变绿；全门禁 14/14、typecheck、MiniApp 构建通过。
+- ⚠️ [Batch 2 / BUG-18] 未实施：release.yml 的 vendored OpenSSL 补丁暂保留——reqwest 0.13.4 默认 rustls；该补丁的 default-features=false **推测可能**是为去掉无法交叉编译到 Android 的 aws-lc-rs/rustls-platform-verifier（依据 features 定义推断，本机无 NDK、未交叉编译实测）。删除有破坏 Android 发布的风险，待有 NDK 环境专项验证后再定。Dockerfile 非 root 与 https WS 亦未做镜像构建/真实网络实测。
 
 ## 1.2.1
 **Full Changelog**:[v1.2.0...v1.2.1](https://github.com/biliup/biliup/compare/v1.2.0...v1.2.1)
