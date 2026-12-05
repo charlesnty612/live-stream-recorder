@@ -58,6 +58,15 @@
   background: #ffffff;
 }
 
+/* light 主题下 tile 使用浅色渐变，避免深渐变与浅灰 hint 叠加后对比度不足（WCAG AA） */
+:root[data-theme="light"] .stat-grid .tile {
+  background: linear-gradient(180deg, var(--bg-elev), var(--bg));
+}
+
+:root[data-theme="light"] .stat-grid .tile-hint {
+  color: var(--muted);
+}
+
 * {
   box-sizing: border-box;
 }
