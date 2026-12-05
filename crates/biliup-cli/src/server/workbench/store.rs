@@ -216,13 +216,27 @@ pub async fn delete_session(pool: &ConnectionPool, id: i64) -> sqlx::Result<Dele
     }
     // BUG-58：deferred BEGIN 先开读事务，之后升级写锁时 SQLite 不调用 busy handler，
     // 直接返回 SQLITE_BUSY（database is locked）。BEGIN IMMEDIATE 一开始就拿写锁，
-    // 才能按 busy_timeout 等待，并在拿到锁后复检 ended_at。
+    // 才能按 busy_timeout 等待，并在拿到锁后复检合集归属与 ended_at。
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let ended_at: Option<Option<i64>> =
-        sqlx::query_scalar::<_, Option<i64>>("SELECT ended_at FROM stream_sessions WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM session_group_members WHERE source_session_id=?)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        tx.rollback().await?;
+        return Ok(DeleteSessionOutcome::GroupMember);
+    }
+    let ended_at: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT CASE WHEN kind='group' THEN (SELECT s.ended_at FROM session_group_members m
+           JOIN stream_sessions s ON s.id=m.source_session_id WHERE m.group_session_id=stream_sessions.id
+           ORDER BY m.ordinal DESC LIMIT 1) ELSE ended_at END
+         FROM stream_sessions WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
     match ended_at {
         None => {
             tx.rollback().await?;
@@ -241,6 +255,7 @@ pub async fn delete_session(pool: &ConnectionPool, id: i64) -> sqlx::Result<Dele
             OR EXISTS(SELECT 1 FROM editor_sources r JOIN segments g ON g.id=r.segment_id WHERE g.session_id=?1)",
     ).bind(id).fetch_one(&mut *tx).await?;
     if editing {
+        tx.rollback().await?;
         return Ok(DeleteSessionOutcome::EditorReferenced);
     }
 
@@ -864,6 +879,93 @@ mod tests {
             .unwrap().unwrap();
         assert_eq!(outcome, DeleteSessionOutcome::NotEnded, "重连后变活跃的场次不得删除");
         assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
+    }
+
+    /// 并发将已结束场次加入合集后，删除必须在写事务内重新校验 session_group_members（BUG-58）。
+    #[tokio::test]
+    async fn delete_session_rechecks_group_membership_inside_write_txn() {
+        let (_dir, pool) = fixture().await;
+        let id = ended_source(&pool).await;
+        let group_id = ended_source(&pool).await;
+        sqlx::query("UPDATE stream_sessions SET kind='group' WHERE id=?")
+            .bind(group_id).execute(&pool).await.unwrap();
+
+        let mut grouping = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let pool_bg = pool.clone();
+        let deleting = tokio::spawn(async move { delete_session(&pool_bg, id).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        sqlx::query(
+            "INSERT INTO session_group_members(group_session_id, source_session_id, ordinal, offset_ms)
+             VALUES (?, ?, 0, 0)",
+        )
+        .bind(group_id)
+        .bind(id)
+        .execute(&mut *grouping)
+        .await
+        .unwrap();
+        grouping.commit().await.unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
+            .await.expect("delete_session 不应长期挂起")
+            .unwrap().unwrap();
+        assert_eq!(outcome, DeleteSessionOutcome::GroupMember, "已并入合集的源场次不得删除");
+        assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
+    }
+
+    /// 合集自身的 stream_sessions.ended_at 非空，但尾成员在写事务内被重开（ended_at=NULL）时，
+    /// 必须按尾成员口径拒绝删除；尾成员重新结束后才允许删除（BUG-58）。
+    #[tokio::test]
+    async fn delete_session_rechecks_group_tail_ended_at_inside_write_txn() {
+        let (_dir, pool) = fixture().await;
+        let s1 = ended_source(&pool).await;
+        let s2 = ended_source(&pool).await;
+        let group_id = ended_source(&pool).await;
+        sqlx::query("UPDATE stream_sessions SET kind='group' WHERE id=?")
+            .bind(group_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO session_group_members(group_session_id, source_session_id, ordinal, offset_ms)
+             VALUES (?, ?, 0, 0), (?, ?, 1, 1000)",
+        )
+        .bind(group_id)
+        .bind(s1)
+        .bind(group_id)
+        .bind(s2)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut reconnect = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let pool_bg = pool.clone();
+        let deleting = tokio::spawn(async move { delete_session(&pool_bg, group_id).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        sqlx::query("UPDATE stream_sessions SET ended_at=NULL WHERE id=?")
+            .bind(s2)
+            .execute(&mut *reconnect)
+            .await
+            .unwrap();
+        reconnect.commit().await.unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
+            .await
+            .expect("delete_session 不应长期挂起")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeleteSessionOutcome::NotEnded,
+            "尾成员重新变活跃的合集不得删除"
+        );
+        assert!(session(&pool, group_id).await.unwrap().is_some(), "合集记录必须仍在");
+
+        close_session(&pool, s2, 3_000).await.unwrap();
+        assert_eq!(
+            delete_session(&pool, group_id).await.unwrap(),
+            DeleteSessionOutcome::Deleted
+        );
+        assert!(session(&pool, group_id).await.unwrap().is_none());
     }
 
     /// 真正已结束且无引用的场次仍可正常删除，修复没有堵死正常删除路径。

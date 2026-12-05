@@ -57,6 +57,7 @@ top = false
 - 💡 Live Stream Recorder 首个发布版本。
 
 ## 未发布
+- 🔧 [BUG-58 / BUG-36 收口] `delete_session` 在 `BEGIN IMMEDIATE` 写事务内复检 `session_group_members` 合集归属并对齐合集尾成员 `ended_at` 判定；`update_processed_path`、`covers::frame` 及 `api::editor` 三处媒体接口提前释放 `MEDIA_LIFECYCLE` 锁，避免大文件索引重建、FFmpeg 截帧及 90s 媒体探测阻塞全局媒体生命周期锁。
 - 🔧 [收口加固] MiniApp `dispose()` 前置 `closing` 与 `clearTimeout` 立即打断在途启动；`opened-file` 严格按 `realpath` 真实扩展名校验，拒绝无后缀文件凭请求体伪造扩展名换票；视频号 `check_stream` 与抖音短视频服务客户端改用 fail-closed 逐跳重定向策略（上限 5 跳，仅放行各自白名单域名）；`update_streamer` 前置插件校验并在注册失败时回滚数据库、旧房间监控与旧上传配置；yt-dlp / ytarchive / streamlink / ffmpeg / sync_downloader 补齐 `--` 选项终止符、Header CRLF/NUL 过滤及前导 `-` 相对路径 `./` 防护。
 - 🔧 修 AutoClip 连通性测试的两条越权/外泄通道：环境变量 key 增加与落盘 key 同等的域变更隔离（改地址后不能拿环境变量 key 去打新地址），请求禁自动重定向、拦截云元数据端点、响应体 8 MiB 硬上限。
 - 🔧 修取帧 SSRF：每跳解析并校验公网地址、固定 DNS、禁 https→http 降级、跨源清空插件敏感头、限 3 跳；HLS 仍拒绝解码。
