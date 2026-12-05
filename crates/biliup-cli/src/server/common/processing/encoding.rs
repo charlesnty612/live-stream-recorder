@@ -191,7 +191,10 @@ pub(crate) enum VideoCodec {
 
 impl VideoCodec {
     fn decoder(self) -> &'static str {
-        match self { Self::H264 => "h264", Self::Hevc => "hevc" }
+        match self {
+            Self::H264 => "h264",
+            Self::Hevc => "hevc",
+        }
     }
 }
 
@@ -204,7 +207,9 @@ pub(crate) struct SelectedEncoder {
 
 impl SelectedEncoder {
     pub fn codec_name(&self, codec: VideoCodec) -> &'static str {
-        if codec == VideoCodec::H264 { return self.encoder.name(); }
+        if codec == VideoCodec::H264 {
+            return self.encoder.name();
+        }
         match self.encoder {
             VideoEncoder::Libx264 | VideoEncoder::Auto => "libx265",
             VideoEncoder::H264Nvenc => "hevc_nvenc",
@@ -388,7 +393,15 @@ async fn test_encoder(
     frame_rate: &str,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    test_encoder_with_args(selected, VideoCodec::H264, target, frame_rate, &selected.output_args(), cancel).await
+    test_encoder_with_args(
+        selected,
+        VideoCodec::H264,
+        target,
+        frame_rate,
+        &selected.output_args(),
+        cancel,
+    )
+    .await
 }
 
 /// The actual export codec and rate-control settings participate in the cached probe.

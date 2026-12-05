@@ -68,7 +68,12 @@ async fn request(
         .map(|at| at + 4)?;
     let head = String::from_utf8_lossy(&raw[..split]).into_owned();
     let mut lines = head.lines();
-    let status = lines.next()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
+    let status = lines
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u16>()
+        .ok()?;
     let headers = lines
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
@@ -196,9 +201,15 @@ async fn desktop_token_layer_end_to_end() {
         .to_string();
 
     let started = std::time::Instant::now();
-    let avatar = request(port, "GET", &format!("/v1/streamers/{id}/avatar"), &[], None)
-        .await
-        .expect("头像请求要有响应");
+    let avatar = request(
+        port,
+        "GET",
+        &format!("/v1/streamers/{id}/avatar"),
+        &[],
+        None,
+    )
+    .await
+    .expect("头像请求要有响应");
     let elapsed = started.elapsed();
     assert_eq!(avatar.status, 404, "缓存未命中的免令牌头像必须 404");
     assert!(
@@ -308,7 +319,8 @@ async fn desktop_token_layer_end_to_end() {
     .await
     .expect("消费要有响应");
     assert_eq!(
-        accepted.status, 404,
+        accepted.status,
+        404,
         "有效票据应通过令牌层，落到「没有可用弹幕」的业务结果，实际 {}：{}",
         accepted.status,
         accepted.text()

@@ -5,14 +5,13 @@ use super::{
 use async_trait::async_trait;
 use chrono::Utc;
 use reqwest::header::CONTENT_TYPE;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use url::Url;
 
 const APP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 /// 分享页背后的公开接口：只认 shortCode，匿名可调，返回带 txSecret 的腾讯云拉流地址。
-const SHARE_INFO_API: &str =
-    "https://api.prod.shanxuanwenhua.com/agent-sale-live-center/api/live/v1/open/share/accessible/info";
+const SHARE_INFO_API: &str = "https://api.prod.shanxuanwenhua.com/agent-sale-live-center/api/live/v1/open/share/accessible/info";
 const LIVE_ROOM_STATUS: i64 = 2;
 
 /// 在场（倪海杉 / 在场纪元）直播。
@@ -203,7 +202,9 @@ fn short_code(raw: &str) -> Option<String> {
         return Some(code);
     }
     if let Some(fragment) = parsed.fragment() {
-        let query = fragment.split_once('?').map_or(fragment, |(_, query)| query);
+        let query = fragment
+            .split_once('?')
+            .map_or(fragment, |(_, query)| query);
         if let Some(code) = query_param(Some(query), "shortCode") {
             return Some(code);
         }
@@ -243,7 +244,10 @@ fn pick_stream(streams: &[Value]) -> Option<(String, String)> {
         .iter()
         .filter_map(|item| {
             let protocol = item["protocol"].as_str()?.to_ascii_uppercase();
-            let quality = item["qualityLevel"].as_str().unwrap_or("").to_ascii_uppercase();
+            let quality = item["qualityLevel"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_uppercase();
             let (score, suffix) = match (protocol.as_str(), quality.as_str()) {
                 ("FLV", "ORIGIN") => (0, "flv"),
                 ("FLV", _) => (1, "flv"),
@@ -272,9 +276,10 @@ mod tests {
         assert!(plugin.matches(
             "https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=2wxnKG1UNpu"
         ));
-        assert!(plugin.matches(
-            "https://api.prod.shanxuanwenhua.com/pages/live/player?shortCode=abc123"
-        ));
+        assert!(
+            plugin
+                .matches("https://api.prod.shanxuanwenhua.com/pages/live/player?shortCode=abc123")
+        );
         assert!(!plugin.matches("https://middle.prod.shanxuanwenhua.com/"));
         assert!(!plugin.matches(
             "https://evil.com/?next=https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=1"
@@ -284,8 +289,10 @@ mod tests {
     #[test]
     fn extracts_short_code_from_hash_and_query() {
         assert_eq!(
-            short_code("https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=2wxnKG1UNpu")
-                .as_deref(),
+            short_code(
+                "https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=2wxnKG1UNpu"
+            )
+            .as_deref(),
             Some("2wxnKG1UNpu")
         );
         assert_eq!(
@@ -320,16 +327,18 @@ mod tests {
         let plugin = Zaichang::new();
         let request = LiveRequest {
             client: reqwest::Client::new(),
-            url:
-                "https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=2wxnKG1UNpu"
-                    .to_string(),
+            url: "https://middle.prod.shanxuanwenhua.com/#/pages/live/player?shortCode=2wxnKG1UNpu"
+                .to_string(),
             name: "test".to_string(),
             options: crate::downloader::live::LiveOptions::default(),
             credentials: crate::downloader::live::LiveCredentials::default(),
         };
         match plugin.check_stream(request).await.unwrap() {
             LiveStatus::Live { stream } => {
-                println!("{} | {} | {}", stream.name, stream.title, stream.raw_stream_url);
+                println!(
+                    "{} | {} | {}",
+                    stream.name, stream.title, stream.raw_stream_url
+                );
                 assert!(stream.raw_stream_url.starts_with("http"));
             }
             LiveStatus::Offline => panic!("分享链接当前未开播或已失效"),

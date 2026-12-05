@@ -618,10 +618,13 @@ pub async fn upload(
                 5,
                 Some(move |e: &Kind| {
                     if matches!(e, Kind::RateLimit { .. }) {
-                        let mut acquired = lock_acquired_clone.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut acquired = lock_acquired_clone
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         if !*acquired {
                             // 第一次遇到限流错误，尝试获取锁
-                            let mut lock = upload_lock_clone.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut lock =
+                                upload_lock_clone.lock().unwrap_or_else(|e| e.into_inner());
                             match lock.try_acquire() {
                                 Ok(true) => {
                                     info!("检测到限流，成功获取上传锁，将进行重试");

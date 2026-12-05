@@ -53,12 +53,15 @@ fn probe_client() -> LiveResult<&'static reqwest::Client> {
     let result = PROBE_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .connect_timeout(PROBE_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                match check_redirect_target(attempt.previous().len(), attempt.url().as_str()) {
+            .redirect(reqwest::redirect::Policy::custom(
+                |attempt| match check_redirect_target(
+                    attempt.previous().len(),
+                    attempt.url().as_str(),
+                ) {
                     Ok(()) => attempt.follow(),
                     Err(msg) => attempt.error(msg),
-                }
-            }))
+                },
+            ))
             .build()
             .map_err(|err| format!("微信视频号探测客户端初始化失败: {err}"))
     });
@@ -344,10 +347,7 @@ mod tests {
         for input in ["", "not a url", "http://[", "%ZZ"] {
             assert!(decode_oneshot(input).is_none(), "decode_oneshot({input:?})");
             assert!(!is_oneshot(input), "is_oneshot({input:?})");
-            assert!(
-                !WechatChannels::new().matches(input),
-                "matches({input:?})"
-            );
+            assert!(!WechatChannels::new().matches(input), "matches({input:?})");
         }
 
         // `wxchannel-stream:` 是合法绝对 URL：scheme 命中但缺 u，
@@ -392,8 +392,12 @@ mod tests {
             );
             assert!(!WechatChannels::new().matches(u), "matches({u})");
         }
-        assert!(oneshot_stream_url_allowed("https://finder.video.qq.com/live/a.flv"));
-        assert!(oneshot_stream_url_allowed("https://liveplay.myqcloud.com/a.flv"));
+        assert!(oneshot_stream_url_allowed(
+            "https://finder.video.qq.com/live/a.flv"
+        ));
+        assert!(oneshot_stream_url_allowed(
+            "https://liveplay.myqcloud.com/a.flv"
+        ));
     }
 
     #[test]
@@ -411,7 +415,11 @@ mod tests {
     fn matches_flv_m3u8_and_query_hints() {
         let plugin = WechatChannels::new();
         // BUG-04：oneshot 内层必须是白名单域名，占位 URL 改用视频号域名。
-        assert!(plugin.matches(&encode_oneshot("https://finder.video.qq.com/x.flv", None, None)));
+        assert!(plugin.matches(&encode_oneshot(
+            "https://finder.video.qq.com/x.flv",
+            None,
+            None
+        )));
         assert!(plugin.matches("https://finder.video.qq.com/live/abc.flv"));
         assert!(plugin.matches("https://channels.weixin.qq.com/live/a.M3U8?token=1"));
         assert!(plugin.matches("https://video.qq.com/live?protocol=hls&id=1"));
@@ -425,9 +433,13 @@ mod tests {
     #[test]
     fn classifies_hls_and_flv_streams() {
         assert!(stream_url_is_hls("https://finder.video.qq.com/live/a.m3u8"));
-        assert!(stream_url_is_hls("https://finder.video.qq.com/live?protocol=hls"));
+        assert!(stream_url_is_hls(
+            "https://finder.video.qq.com/live?protocol=hls"
+        ));
         assert!(!stream_url_is_hls("https://finder.video.qq.com/live/a.flv"));
-        assert!(!stream_url_is_hls("https://finder.video.qq.com/live?format=flv"));
+        assert!(!stream_url_is_hls(
+            "https://finder.video.qq.com/live?format=flv"
+        ));
     }
 
     #[test]

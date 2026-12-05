@@ -37,18 +37,27 @@ impl Slots {
 
     /// 调整容量，对之后的占用立即生效
     pub fn resize(&self, capacity: usize) {
-        self.state.lock().unwrap_or_else(|error| error.into_inner()).capacity = capacity;
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .capacity = capacity;
         self.changed.notify_waiters();
     }
 
     /// 当前容量
     pub fn capacity(&self) -> usize {
-        self.state.lock().unwrap_or_else(|error| error.into_inner()).capacity
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .capacity
     }
 
     /// 当前已占用的槽位数。调小容量后可能暂时大于容量
     pub fn occupied(&self) -> usize {
-        self.state.lock().unwrap_or_else(|error| error.into_inner()).occupied
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .occupied
     }
 
     /// 有空闲槽位就占用一个，没有则立即返回 `None`
@@ -86,7 +95,11 @@ pub struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.slots.state.lock().unwrap_or_else(|error| error.into_inner()).occupied -= 1;
+        self.slots
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .occupied -= 1;
         self.slots.changed.notify_waiters();
     }
 }

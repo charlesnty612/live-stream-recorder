@@ -339,10 +339,7 @@ fn desktop_token_required_response() -> Response {
 /// 只给浏览器原生传输用（WS / SSE 带不了自定义 header），因此方法/路径走白名单；
 /// 票据 30 秒过期、一次性、绑定方法、路径与规范化查询串。必须带桌面令牌本身，
 /// 因此别的源/进程换不到票。
-async fn issue_desktop_ticket(
-    State(auth): State<DesktopAuthState>,
-    request: Request,
-) -> Response {
+async fn issue_desktop_ticket(State(auth): State<DesktopAuthState>, request: Request) -> Response {
     if !desktop_token_matches(request.headers(), &auth.token) {
         return desktop_token_required_response();
     }
@@ -354,14 +351,13 @@ async fn issue_desktop_ticket(
         #[serde(default)]
         query: Option<String>,
     }
-    let axum::extract::Query(query) = match axum::extract::Query::<TicketRequestQuery>::try_from_uri(
-        request.uri(),
-    ) {
-        Ok(query) => query,
-        Err(_) => {
-            return (http::StatusCode::BAD_REQUEST, "缺少 method / path 参数").into_response();
-        }
-    };
+    let axum::extract::Query(query) =
+        match axum::extract::Query::<TicketRequestQuery>::try_from_uri(request.uri()) {
+            Ok(query) => query,
+            Err(_) => {
+                return (http::StatusCode::BAD_REQUEST, "缺少 method / path 参数").into_response();
+            }
+        };
     let method = match axum::http::Method::from_bytes(query.method.to_ascii_uppercase().as_bytes())
     {
         Ok(method) => method,
@@ -371,7 +367,10 @@ async fn issue_desktop_ticket(
     };
     // 只允许给浏览器原生传输换票；普通接口本来就该带 header，多一条 URL 承载路径只会扩大攻击面。
     if !desktop_ticket_route_allowed(&method, &query.path) {
-        return (http::StatusCode::BAD_REQUEST, "method / path 不在换票白名单内")
+        return (
+            http::StatusCode::BAD_REQUEST,
+            "method / path 不在换票白名单内",
+        )
             .into_response();
     }
     match auth
@@ -379,9 +378,11 @@ async fn issue_desktop_ticket(
         .issue(&method, &query.path, query.query.as_deref())
     {
         Ok(ticket) => axum::Json(serde_json::json!({ "ticket": ticket })).into_response(),
-        Err(TicketIssueError::NotAllowed) => {
-            (http::StatusCode::BAD_REQUEST, "method / path 不在换票白名单内").into_response()
-        }
+        Err(TicketIssueError::NotAllowed) => (
+            http::StatusCode::BAD_REQUEST,
+            "method / path 不在换票白名单内",
+        )
+            .into_response(),
         Err(TicketIssueError::AtCapacity) => {
             // Q-B2：给标准客户端一个明确的退避窗口，而不是让它按通用重连节奏乱撞。
             // 取最早到期票的剩余 TTL（至少 1 秒），避免 0 或空值被客户端当成立即重试。
@@ -430,11 +431,10 @@ async fn require_desktop_token(
             .decode_utf8_lossy()
             .into_owned();
         let query = request.uri().query().map(str::to_string);
-        let from_ticket =
-            desktop_ticket_from_query(query.as_deref()).is_some_and(|ticket| {
-                auth.tickets
-                    .consume(ticket, &method, &ticket_path, query.as_deref())
-            });
+        let from_ticket = desktop_ticket_from_query(query.as_deref()).is_some_and(|ticket| {
+            auth.tickets
+                .consume(ticket, &method, &ticket_path, query.as_deref())
+        });
         if from_ticket {
             Some(DesktopAccess::Authorized)
         } else if is_public_desktop_asset(&path) {
@@ -520,7 +520,10 @@ impl ApplicationController {
         if let Some(auth) = &desktop_auth {
             protected_routes = protected_routes.merge(
                 axum::Router::new()
-                    .route("/v1/desktop-ticket", axum::routing::post(issue_desktop_ticket))
+                    .route(
+                        "/v1/desktop-ticket",
+                        axum::routing::post(issue_desktop_ticket),
+                    )
                     .with_state(auth.clone()),
             );
         }
@@ -751,10 +754,9 @@ async fn os_shutdown_signal() {
 mod tests {
     use super::{
         DESKTOP_TICKET_CAPACITY, DESKTOP_TICKET_TTL, DesktopAuthState, DesktopTickets,
-        TicketIssueError,
-        canonical_query, constant_time_eq, desktop_ticket_from_query, desktop_token_matches,
-        desktop_token_required_response, development_cors, desktop_ticket_route_allowed,
-        is_desktop_recording_file_path, is_public_desktop_asset,
+        TicketIssueError, canonical_query, constant_time_eq, desktop_ticket_from_query,
+        desktop_ticket_route_allowed, desktop_token_matches, desktop_token_required_response,
+        development_cors, is_desktop_recording_file_path, is_public_desktop_asset,
         require_desktop_token, with_optional_auth,
     };
     use crate::server::api::auth;
@@ -1023,18 +1025,8 @@ mod tests {
         let ticket = tickets
             .issue(&axum::http::Method::GET, "/v1/ws/live-rates", None)
             .unwrap();
-        assert!(tickets.consume(
-            &ticket,
-            &axum::http::Method::GET,
-            "/v1/ws/live-rates",
-            None
-        ));
-        assert!(!tickets.consume(
-            &ticket,
-            &axum::http::Method::GET,
-            "/v1/ws/live-rates",
-            None
-        ));
+        assert!(tickets.consume(&ticket, &axum::http::Method::GET, "/v1/ws/live-rates", None));
+        assert!(!tickets.consume(&ticket, &axum::http::Method::GET, "/v1/ws/live-rates", None));
     }
 
     /// N2 + Q-B1：换票只给浏览器原生传输的 GET 路由；其它方法 / 路径在发票前就拒绝。
@@ -1096,7 +1088,11 @@ mod tests {
             None
         ));
         let ticket = tickets
-            .issue(&axum::http::Method::GET, "/v1/streamers/7/danmaku", Some("a=1"))
+            .issue(
+                &axum::http::Method::GET,
+                "/v1/streamers/7/danmaku",
+                Some("a=1"),
+            )
             .unwrap();
         assert!(!tickets.consume(
             &ticket,
@@ -1130,10 +1126,7 @@ mod tests {
             tickets: DesktopTickets::new(),
         };
         let app = Router::new()
-            .route(
-                "/v1/desktop-ticket",
-                post(super::issue_desktop_ticket),
-            )
+            .route("/v1/desktop-ticket", post(super::issue_desktop_ticket))
             .with_state(auth.clone());
         for (method, path) in [
             ("POST", "/v1/streamers"),
@@ -1153,7 +1146,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path}"
+            );
         }
         assert!(
             auth.tickets.0.lock().unwrap().is_empty(),
@@ -1217,12 +1214,7 @@ mod tests {
             .issue(&axum::http::Method::GET, "/v1/danmaku", None)
             .unwrap();
         assert_eq!(tickets.0.lock().unwrap().len(), 1);
-        assert!(tickets.consume(
-            &fresh,
-            &axum::http::Method::GET,
-            "/v1/danmaku",
-            None
-        ));
+        assert!(tickets.consume(&fresh, &axum::http::Method::GET, "/v1/danmaku", None));
     }
 
     /// Q-B2：只换不消费的失败连接不该把表占满整个 TTL——消费路径也顺手回收过期票。
@@ -1248,12 +1240,7 @@ mod tests {
             }
         }
         let live = issued.last().unwrap().clone();
-        assert!(tickets.consume(
-            &live,
-            &axum::http::Method::GET,
-            "/v1/danmaku",
-            None
-        ));
+        assert!(tickets.consume(&live, &axum::http::Method::GET, "/v1/danmaku", None));
         assert!(
             tickets.0.lock().unwrap().is_empty(),
             "消费路径必须把过期票一起清掉，表里只剩这张已被消费的票"
@@ -1272,12 +1259,7 @@ mod tests {
             guard.get_mut(&ticket).unwrap().expires_at = Instant::now();
         }
         assert!(
-            !tickets.consume(
-                &ticket,
-                &axum::http::Method::GET,
-                "/v1/ws/logs",
-                None
-            ),
+            !tickets.consume(&ticket, &axum::http::Method::GET, "/v1/ws/logs", None),
             "TTL 到期后不能再消费"
         );
     }
@@ -1331,8 +1313,14 @@ mod tests {
             canonical_query(Some("ids=1%2C2&desktop_ticket=abc")).as_deref(),
             Some("ids=1%2C2")
         );
-        assert_eq!(canonical_query(Some("file=a.log")), Some("file=a.log".into()));
-        assert_eq!(canonical_query(Some("ids=1,2")), canonical_query(Some("ids=1%2C2")));
+        assert_eq!(
+            canonical_query(Some("file=a.log")),
+            Some("file=a.log".into())
+        );
+        assert_eq!(
+            canonical_query(Some("ids=1,2")),
+            canonical_query(Some("ids=1%2C2"))
+        );
         assert_eq!(
             canonical_query(Some("b=2&a=1")),
             canonical_query(Some("a=1&b=2")),
@@ -1343,7 +1331,10 @@ mod tests {
             Some("file=a&file=b".into()),
             "重复参数必须保留"
         );
-        assert_ne!(canonical_query(Some("ids=1,2")), canonical_query(Some("ids=1,3")));
+        assert_ne!(
+            canonical_query(Some("ids=1,2")),
+            canonical_query(Some("ids=1,3"))
+        );
 
         let tickets = DesktopTickets::new();
         let ticket = tickets
@@ -1396,19 +1387,14 @@ mod tests {
             tickets: DesktopTickets::new(),
         };
         let app = Router::new()
-            .route(
-                "/v1/desktop-ticket",
-                post(super::issue_desktop_ticket),
-            )
+            .route("/v1/desktop-ticket", post(super::issue_desktop_ticket))
             .with_state(auth.clone());
         let response = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri(
-                        "/v1/desktop-ticket?method=GET&path=%2Fv1%2Fws%2Flogs&query=file%3Da.log",
-                    )
+                    .uri("/v1/desktop-ticket?method=GET&path=%2Fv1%2Fws%2Flogs&query=file%3Da.log")
                     .header("x-desktop-token", "tok")
                     .body(Body::empty())
                     .unwrap(),
@@ -1463,10 +1449,7 @@ mod tests {
         };
         let app = Router::new()
             .route("/v1/ws/live-rates", get(|| async { "rates" }))
-            .route(
-                "/v1/desktop-ticket",
-                post(super::issue_desktop_ticket),
-            )
+            .route("/v1/desktop-ticket", post(super::issue_desktop_ticket))
             .with_state(auth.clone())
             .layer(axum::middleware::from_fn_with_state(
                 auth.clone(),
@@ -1519,7 +1502,9 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/ws/live-rates?session=a&open=1&desktop_ticket={ticket}"))
+                    .uri(format!(
+                        "/v1/ws/live-rates?session=a&open=1&desktop_ticket={ticket}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1533,7 +1518,9 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/ws/live-rates?session=b&desktop_ticket={ticket}"))
+                    .uri(format!(
+                        "/v1/ws/live-rates?session=b&desktop_ticket={ticket}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1543,13 +1530,19 @@ mod tests {
         let burned = app
             .oneshot(
                 Request::builder()
-                    .uri(format!("/v1/ws/live-rates?session=a&desktop_ticket={ticket}"))
+                    .uri(format!(
+                        "/v1/ws/live-rates?session=a&desktop_ticket={ticket}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(burned.status(), StatusCode::UNAUTHORIZED, "改 query 用过即焚");
+        assert_eq!(
+            burned.status(),
+            StatusCode::UNAUTHORIZED,
+            "改 query 用过即焚"
+        );
     }
 
     /// N2：查询串解析只认 desktop_ticket，不把别的参数当票。

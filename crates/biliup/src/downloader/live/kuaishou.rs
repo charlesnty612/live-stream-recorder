@@ -73,7 +73,9 @@ impl LivePlugin for Kuaishou {
     }
 
     async fn check_stream(&self, request: LiveRequest) -> LiveResult<LiveStatus> {
-        KuaishouLive::new(request, &self.did_cache).check_stream().await
+        KuaishouLive::new(request, &self.did_cache)
+            .check_stream()
+            .await
     }
 }
 

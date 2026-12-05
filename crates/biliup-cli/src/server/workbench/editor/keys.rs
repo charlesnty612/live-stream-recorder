@@ -41,16 +41,22 @@ async fn master(pool: &ConnectionPool, root: &Path) -> Result<aead::LessSafeKey,
             SystemRandom::new()
                 .fill(&mut bytes)
                 .map_err(|_| "无法生成加密主密钥")?;
-            let directory=root.to_path_buf();
-            tokio::task::spawn_blocking(move ||->Result<Vec<u8>,String>{
+            let directory = root.to_path_buf();
+            tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
                 use std::io::Write;
                 // tempfile uses mode 0600 on Unix; Windows inherits the service data directory ACL.
-                let mut file=tempfile::NamedTempFile::new_in(directory).map_err(|_|"无法创建加密主密钥")?;
-                file.write_all(&bytes).map_err(|_|"无法保存加密主密钥")?;
-                file.as_file().sync_all().map_err(|_|"无法保存加密主密钥")?;
-                file.persist_noclobber(path).map_err(|_|"无法保存加密主密钥")?;
+                let mut file =
+                    tempfile::NamedTempFile::new_in(directory).map_err(|_| "无法创建加密主密钥")?;
+                file.write_all(&bytes).map_err(|_| "无法保存加密主密钥")?;
+                file.as_file()
+                    .sync_all()
+                    .map_err(|_| "无法保存加密主密钥")?;
+                file.persist_noclobber(path)
+                    .map_err(|_| "无法保存加密主密钥")?;
                 Ok(bytes)
-            }).await.map_err(|_|"无法保存加密主密钥")??
+            })
+            .await
+            .map_err(|_| "无法保存加密主密钥")??
         }
         Err(_) => return Err("无法读取加密主密钥".into()),
     };

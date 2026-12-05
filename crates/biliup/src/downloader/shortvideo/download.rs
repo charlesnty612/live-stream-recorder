@@ -249,7 +249,10 @@ mod tests {
         assert!(dir.to_string_lossy().contains("1234567890"));
     }
 
-    async fn serve_once(content_length: Option<usize>, body: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+    async fn serve_once(
+        content_length: Option<usize>,
+        body: &'static [u8],
+    ) -> (String, tokio::task::JoinHandle<()>) {
         use axum::response::Response;
         let app = axum::Router::new().route(
             "/asset",
@@ -365,10 +368,7 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(
-            resp.content_length().is_none(),
-            "流式响应不应带精确长度"
-        );
+        assert!(resp.content_length().is_none(), "流式响应不应带精确长度");
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("chunked.mp4");
         let written = download_response(resp, &dest).await.unwrap();

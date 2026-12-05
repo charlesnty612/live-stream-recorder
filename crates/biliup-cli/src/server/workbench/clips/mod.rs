@@ -741,13 +741,12 @@ mod submit_guard_tests {
             begin_submit(&pool, &[clip], 8, 102).await.is_err(),
             "已发布的切片不能再被投稿"
         );
-        let (state, job): (String, Option<i64>) = sqlx::query_as(
-            "SELECT submit_state, submit_job FROM clips WHERE id = ?",
-        )
-        .bind(clip)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (state, job): (String, Option<i64>) =
+            sqlx::query_as("SELECT submit_state, submit_job FROM clips WHERE id = ?")
+                .bind(clip)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(state, "submitting");
         assert_eq!(job, Some(7), "占用标记仍属于第一个任务");
     }
@@ -762,13 +761,12 @@ mod submit_guard_tests {
             .await
             .unwrap();
         begin_submit(&pool, &[clip], 9, 200).await.unwrap();
-        let (state, job): (String, Option<i64>) = sqlx::query_as(
-            "SELECT submit_state, submit_job FROM clips WHERE id = ?",
-        )
-        .bind(clip)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let (state, job): (String, Option<i64>) =
+            sqlx::query_as("SELECT submit_state, submit_job FROM clips WHERE id = ?")
+                .bind(clip)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(state, "submitting");
         assert_eq!(job, Some(9));
     }

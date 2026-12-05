@@ -255,11 +255,9 @@ pub async fn dispatch(cli: Cli, log_handle: LogHandle) -> AppResult<()> {
                 .ok()
                 .filter(|token| !token.is_empty());
             let ffmpeg = std::env::var_os("AMOEBA_FFMPEG_PATH").map(PathBuf::from);
-            let render_tools_dir =
-                std::env::var_os("AMOEBA_RENDER_TOOLS_DIR").map(PathBuf::from);
+            let render_tools_dir = std::env::var_os("AMOEBA_RENDER_TOOLS_DIR").map(PathBuf::from);
             let enabled = |name: &str| {
-                std::env::var(name)
-                    .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
+                std::env::var(name).is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"))
             };
             let stdin_eof = shutdown_on_stdin_eof || enabled("AMOEBA_SHUTDOWN_ON_STDIN_EOF");
             let no_fleet = no_fleet || enabled("AMOEBA_NO_FLEET");
@@ -546,8 +544,8 @@ mod tests {
     #[test]
     fn repeated_init_reuses_the_installed_handle() {
         let _first = init_tracing_with("info", false).expect("首次安装应成功");
-        let _second = init_tracing_with("debug", false)
-            .expect("重复初始化应复用已有句柄，而不是返回死句柄");
+        let _second =
+            init_tracing_with("debug", false).expect("重复初始化应复用已有句柄，而不是返回死句柄");
     }
 
     #[test]
@@ -579,10 +577,7 @@ mod tests {
     #[test]
     fn server_proxy_round_trips_through_process_wide_config() {
         set_server_proxy(Some("http://127.0.0.1:7890".to_string()));
-        assert_eq!(
-            server_proxy().as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
+        assert_eq!(server_proxy().as_deref(), Some("http://127.0.0.1:7890"));
         set_server_proxy(None);
         assert_eq!(server_proxy(), None);
     }

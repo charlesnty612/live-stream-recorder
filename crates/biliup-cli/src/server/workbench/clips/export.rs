@@ -209,7 +209,13 @@ impl ClipExports {
         entry.holders += 1;
         let gate = Arc::clone(&entry.gate);
         drop(gates);
-        (gate, RemuxLease { gates: Arc::clone(&self.remuxing), clip })
+        (
+            gate,
+            RemuxLease {
+                gates: Arc::clone(&self.remuxing),
+                clip,
+            },
+        )
     }
 
     pub fn new(pool: ConnectionPool, root: impl Into<PathBuf>) -> Self {

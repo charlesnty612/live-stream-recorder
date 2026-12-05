@@ -84,9 +84,13 @@ pub async fn list_suggestions(
         );
     }
     suggestions.sort_by_key(|s| (s.in_ms, s.id));
-    let editor_uses = crate::server::workbench::editor::suggestions::list(&pool,id).await
-        .map_err(|error| reject(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?;
-    Ok(Json(SuggestionList { suggestions, editor_uses }))
+    let editor_uses = crate::server::workbench::editor::suggestions::list(&pool, id)
+        .await
+        .map_err(|error| reject(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(SuggestionList {
+        suggestions,
+        editor_uses,
+    }))
 }
 
 /// `POST …/accept` 的请求体：都可以不给，不给就用候选自己的。

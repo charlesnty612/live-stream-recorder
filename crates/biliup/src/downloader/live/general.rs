@@ -158,9 +158,11 @@ impl GeneralLive {
             .arg("0")
             .arg("--no-warnings")
             .args(url_operand(url));
-        let output = run_probe(&mut command, PROBE_TIMEOUT).await.map_err(|err| {
-            LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
-        })?;
+        let output = run_probe(&mut command, PROBE_TIMEOUT)
+            .await
+            .map_err(|err| {
+                LiveError::custom(format!("运行 yt-dlp 失败，请确认已安装并在 PATH 中: {err}"))
+            })?;
 
         if !output.status.success() {
             return Ok(None);

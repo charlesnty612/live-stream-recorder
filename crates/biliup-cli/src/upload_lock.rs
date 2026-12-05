@@ -327,9 +327,7 @@ impl UploadLock {
         match SystemTime::now().duration_since(modified) {
             Ok(elapsed) if elapsed > STALE_AFTER => LockState::Stale,
             Ok(_) => LockState::Fresh(self.read_holder().unwrap_or_default()),
-            Err(error) => LockState::Unknown(format!(
-                "锁文件 mtime 在未来（时钟 skew）：{error}"
-            )),
+            Err(error) => LockState::Unknown(format!("锁文件 mtime 在未来（时钟 skew）：{error}")),
         }
     }
 
@@ -487,8 +485,8 @@ mod tests {
     /// BUG-31: 两个进程同时清理同一过期锁，不能都拿到锁（否则并发上传触发限流）。
     #[test]
     fn concurrent_stale_cleanup_only_one_wins() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let id = format!("race_stale_{}", std::process::id());
         let seed = UploadLock::new(&id).unwrap();

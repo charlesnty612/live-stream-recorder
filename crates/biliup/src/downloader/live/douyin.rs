@@ -828,8 +828,8 @@ mod tests {
         // 内嵌的历史值（2025-07-03 签发）必须判定为陈旧
         let stale = "1%7Cu7ogdHsSmHtxbt4hjDCNvcLfVJz78CTM0TTWU8Hio8w%7C1751545220%7C18aac967e501e9d6c13384335ced3523c46a0b1cc4535c7213bc2506a7f462c8";
         assert!(ttwid_is_stale(stale, now));
-        let error = ttwid_from_fetch(Some(stale.to_string()), now)
-            .expect_err("过期 ttwid 必须被拒绝");
+        let error =
+            ttwid_from_fetch(Some(stale.to_string()), now).expect_err("过期 ttwid 必须被拒绝");
         assert!(error.to_string().contains("过期"), "{error}");
 
         let fresh = format!("1%7Cpayload%7C{}%7Cmac", now - 10 * 24 * 3600);

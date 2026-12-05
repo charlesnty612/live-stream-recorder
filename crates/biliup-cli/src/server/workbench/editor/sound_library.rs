@@ -41,9 +41,11 @@ async fn project(pool: &ConnectionPool, id: i64) -> Result<()> {
 }
 pub async fn list(pool: &ConnectionPool, id: i64) -> Result<Vec<Value>> {
     project(pool, id).await?;
-    let folders = sqlx::query("SELECT id,name,updated_at FROM editor_sound_folders ORDER BY updated_at DESC,id")
-        .fetch_all(pool)
-        .await?;
+    let folders = sqlx::query(
+        "SELECT id,name,updated_at FROM editor_sound_folders ORDER BY updated_at DESC,id",
+    )
+    .fetch_all(pool)
+    .await?;
     let files = sqlx::query("SELECT f.folder_id,f.asset_id,f.name,f.relative_name,f.bytes,a.duration_ms FROM editor_sound_files f JOIN editor_assets a ON a.id=f.asset_id ORDER BY f.relative_name").fetch_all(pool).await?;
     folders.into_iter().map(|folder| {
         let id: String = folder.try_get("id")?;

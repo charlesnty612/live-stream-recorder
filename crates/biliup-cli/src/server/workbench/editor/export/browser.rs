@@ -414,13 +414,16 @@ unsafe fn create_kill_on_close_job(
 ) -> Result<windows_sys::Win32::Foundation::HANDLE, String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JobObjectExtendedLimitInformation,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
     };
     let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
     if job.is_null() {
-        return Err(format!("创建渲染器作业对象失败：{}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "创建渲染器作业对象失败：{}",
+            std::io::Error::last_os_error()
+        ));
     }
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -432,7 +435,10 @@ unsafe fn create_kill_on_close_job(
     );
     if ok == 0 {
         CloseHandle(job);
-        return Err(format!("设置渲染器作业对象失败：{}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "设置渲染器作业对象失败：{}",
+            std::io::Error::last_os_error()
+        ));
     }
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
@@ -442,14 +448,20 @@ unsafe fn create_kill_on_close_job(
     let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
     if handle.is_null() {
         CloseHandle(job);
-        return Err(format!("打开渲染器进程失败：{}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "打开渲染器进程失败：{}",
+            std::io::Error::last_os_error()
+        ));
     }
     let ok = AssignProcessToJobObject(job, handle);
     // 作业对象自己持有进程引用，这里打开的句柄用完即关，避免泄漏。
     CloseHandle(handle);
     if ok == 0 {
         CloseHandle(job);
-        return Err(format!("把渲染器加入作业对象失败：{}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "把渲染器加入作业对象失败：{}",
+            std::io::Error::last_os_error()
+        ));
     }
     Ok(job)
 }
@@ -468,7 +480,9 @@ impl Drop for Browser {
         unsafe {
             if self.job != 0 {
                 // KILL_ON_JOB_CLOSE：关闭最后一个作业句柄即终止作业内所有进程（BUG-37）。
-                windows_sys::Win32::Foundation::CloseHandle(self.job as windows_sys::Win32::Foundation::HANDLE);
+                windows_sys::Win32::Foundation::CloseHandle(
+                    self.job as windows_sys::Win32::Foundation::HANDLE,
+                );
             }
         }
     }

@@ -34,8 +34,13 @@ pub(super) async fn measure(
         let pass: audio::Command = serde_json::from_value(state["pass"].clone())
             .map_err(|e| format!("响度分析失败：{e}"))?;
         let stderr = audio::run(pass, directory, cancel, |processed_ms, total_ms| {
-            progress(Progress::Loudness { pass: index + 1, processed_ms, total_ms });
-        }).await?;
+            progress(Progress::Loudness {
+                pass: index + 1,
+                processed_ms,
+                total_ms,
+            });
+        })
+        .await?;
         state = browser
             .eval(&format!(
                 "BiliupExport.measure({target},{},{preview})",
@@ -56,8 +61,12 @@ impl Jobs {
     /// The response lifetime owns this preview measurement, including time in the queue.
     /// Separate viewers do not cancel each other's requests or share mutable gain state.
     pub fn estimate_stream(
-        self: &Arc<Self>, project: i64, revision: i64, target: f64,
-    ) -> impl futures::Stream<Item = Result<String, std::convert::Infallible>> + Send + 'static {
+        self: &Arc<Self>,
+        project: i64,
+        revision: i64,
+        target: f64,
+    ) -> impl futures::Stream<Item = Result<String, std::convert::Infallible>> + Send + 'static
+    {
         let (updates, receiver) = tokio::sync::watch::channel(json!({"type":"progress"}));
         let jobs = self.clone();
         tokio::spawn(async move {
@@ -65,8 +74,16 @@ impl Jobs {
             let _guard = cancel.clone().drop_guard();
             let work = jobs.estimate(project, revision, target, &cancel, |progress| {
                 let step = match progress {
-                    Progress::Sound { done, total } => json!({"kind":"sound","done":done,"total":total}),
-                    Progress::Loudness { pass, processed_ms, total_ms } => json!({"kind":"loudness","pass":pass,"done":processed_ms,"total":total_ms}),
+                    Progress::Sound { done, total } => {
+                        json!({"kind":"sound","done":done,"total":total})
+                    }
+                    Progress::Loudness {
+                        pass,
+                        processed_ms,
+                        total_ms,
+                    } => {
+                        json!({"kind":"loudness","pass":pass,"done":processed_ms,"total":total_ms})
+                    }
                     _ => return,
                 };
                 let _ = updates.send_replace(json!({"type":"progress","step":step}));
@@ -82,21 +99,26 @@ impl Jobs {
             };
             let _ = updates.send_replace(event);
         });
-        futures::stream::unfold((receiver, false, false), |(mut receiver, started, finished)| async move {
-            if finished { return None; }
-            if started {
-                tokio::select! {
-                    changed = receiver.changed() => { if changed.is_err() { return None; } }
-                    _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                        // A transport heartbeat is not media progress and never resets FFmpeg's watchdog.
-                        return Some((Ok("{\"type\":\"keepalive\"}\n".to_string()), (receiver, true, false)));
+        futures::stream::unfold(
+            (receiver, false, false),
+            |(mut receiver, started, finished)| async move {
+                if finished {
+                    return None;
+                }
+                if started {
+                    tokio::select! {
+                        changed = receiver.changed() => { if changed.is_err() { return None; } }
+                        _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                            // A transport heartbeat is not media progress and never resets FFmpeg's watchdog.
+                            return Some((Ok("{\"type\":\"keepalive\"}\n".to_string()), (receiver, true, false)));
+                        }
                     }
                 }
-            }
-            let event = receiver.borrow_and_update().clone();
-            let finished = event["type"] == "result" || event["type"] == "error";
-            Some((Ok(format!("{event}\n")), (receiver, true, finished)))
-        })
+                let event = receiver.borrow_and_update().clone();
+                let finished = event["type"] == "result" || event["type"] == "error";
+                Some((Ok(format!("{event}\n")), (receiver, true, finished)))
+            },
+        )
     }
 
     async fn estimate(
@@ -110,79 +132,87 @@ impl Jobs {
         if !target.is_finite() || !(-70. ..=-5.).contains(&target) {
             return Err("响度目标无效".into());
         }
-            let _lifecycle = tokio::select! {
-                _ = token.cancelled() => return Ok(json!({"cancelled":true})),
-                guard = MEDIA_LIFECYCLE.read() => guard,
-            };
-            let mut saved = editor::get(&self.pool, project)
+        let _lifecycle = tokio::select! {
+            _ = token.cancelled() => return Ok(json!({"cancelled":true})),
+            guard = MEDIA_LIFECYCLE.read() => guard,
+        };
+        let mut saved = editor::get(&self.pool, project)
+            .await
+            .map_err(|e| e.to_string())?;
+        if saved.summary.revision != revision {
+            return Ok(json!({"cancelled":true}));
+        }
+        let _permit = transcode::acquire(token).await?;
+        report(Progress::Sound { done: 0, total: 0 });
+        let (mut browser, paths) = super::inputs::prepare_in_slot(
+            &self.pool,
+            &mut saved.document,
+            &Value::Null,
+            "audio",
+            token,
+            &_permit,
+        )
+        .await?;
+        // BUG-36：prepare_in_slot 已登记源分段，后面的整段音频测量与浏览器取包络
+        // 是长耗时，释放读锁避免周期清理排队堵塞前台。
+        drop(_lifecycle);
+        let result = async {
+            let project_data = &saved.document.project;
+            let sources = browser
+                .eval(&format!("BiliupExport.envelopeSources({project_data})"))
+                .await?;
+            let mut envelopes = BTreeMap::new();
+            let sources = sources.as_array().ok_or("音频分析计划无效")?;
+            report(Progress::Sound {
+                done: 0,
+                total: sources.len(),
+            });
+            for (index, source) in sources.iter().enumerate() {
+                let id = source["id"].as_str().ok_or("音频素材标识无效")?;
+                let value = if source["hasAudio"] == false {
+                    json!({"hasAudio":false})
+                } else {
+                    let path = paths.get(id).ok_or("音频素材不可读取")?;
+                    let seconds = source["seconds"]
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v > 0.)
+                        .ok_or("音频素材时长无效")?;
+                    editor::analysis::measure(&self.root, Path::new(path), seconds, token, |_| {})
+                        .await?
+                };
+                envelopes.insert(id.to_string(), value);
+                report(Progress::Sound {
+                    done: index + 1,
+                    total: sources.len(),
+                });
+            }
+            browser
+                .eval(&format!(
+                    "BiliupExport.prepareLoudness({project_data},{},{})",
+                    serde_json::to_string(&paths).unwrap(),
+                    serde_json::to_string(&envelopes).unwrap()
+                ))
+                .await?;
+            let temp = tempfile::Builder::new()
+                .prefix("editor-loudness-")
+                .tempdir()
+                .map_err(|e| e.to_string())?;
+            measure(&mut browser, target, temp.path(), token, true, &mut report).await
+        }
+        .await;
+        browser.close().await;
+        if token.is_cancelled() {
+            return Ok(json!({"cancelled":true}));
+        }
+        let latest: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM editor_projects WHERE id=?")
+                .bind(project)
+                .fetch_optional(&self.pool)
                 .await
                 .map_err(|e| e.to_string())?;
-            if saved.summary.revision != revision {
-                return Ok(json!({"cancelled":true}));
-            }
-            let _permit = transcode::acquire(token).await?;
-            report(Progress::Sound { done: 0, total: 0 });
-            let (mut browser, paths) = super::inputs::prepare_in_slot(
-                &self.pool, &mut saved.document, &Value::Null, "audio", token, &_permit,
-            ).await?;
-            // BUG-36：prepare_in_slot 已登记源分段，后面的整段音频测量与浏览器取包络
-            // 是长耗时，释放读锁避免周期清理排队堵塞前台。
-            drop(_lifecycle);
-            let result = async {
-                let project_data = &saved.document.project;
-                let sources = browser
-                    .eval(&format!("BiliupExport.envelopeSources({project_data})"))
-                    .await?;
-                let mut envelopes = BTreeMap::new();
-                let sources = sources.as_array().ok_or("音频分析计划无效")?;
-                report(Progress::Sound { done: 0, total: sources.len() });
-                for (index, source) in sources.iter().enumerate() {
-                    let id = source["id"].as_str().ok_or("音频素材标识无效")?;
-                    let value = if source["hasAudio"] == false {
-                        json!({"hasAudio":false})
-                    } else {
-                        let path = paths.get(id).ok_or("音频素材不可读取")?;
-                        let seconds = source["seconds"]
-                            .as_f64()
-                            .filter(|v| v.is_finite() && *v > 0.)
-                            .ok_or("音频素材时长无效")?;
-                        editor::analysis::measure(
-                            &self.root,
-                            Path::new(path),
-                            seconds,
-                            token,
-                            |_| {},
-                        )
-                        .await?
-                    };
-                    envelopes.insert(id.to_string(), value);
-                    report(Progress::Sound { done: index + 1, total: sources.len() });
-                }
-                browser
-                    .eval(&format!(
-                        "BiliupExport.prepareLoudness({project_data},{},{})",
-                        serde_json::to_string(&paths).unwrap(),
-                        serde_json::to_string(&envelopes).unwrap()
-                    ))
-                    .await?;
-                let temp = tempfile::Builder::new()
-                    .prefix("editor-loudness-")
-                    .tempdir()
-                    .map_err(|e| e.to_string())?;
-                measure(&mut browser, target, temp.path(), token, true, &mut report).await
-            }
-            .await;
-            browser.close().await;
-            if token.is_cancelled() { return Ok(json!({"cancelled":true})); }
-            let latest: Option<i64> =
-                sqlx::query_scalar("SELECT revision FROM editor_projects WHERE id=?")
-                    .bind(project)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-            if latest != Some(revision) || token.is_cancelled() {
-                return Ok(json!({"cancelled":true}));
-            }
-            result
+        if latest != Some(revision) || token.is_cancelled() {
+            return Ok(json!({"cancelled":true}));
+        }
+        result
     }
 }

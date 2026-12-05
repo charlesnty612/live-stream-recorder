@@ -72,9 +72,7 @@ impl LiveCapability {
             Self::NeedsSignature => {
                 "探测需要平台风控签名，本地签名生成已按合规移除；当前没有合法公开替代链，因此无法探测该平台"
             }
-            Self::NeedsLocalClient => {
-                "只能录制本机微信客户端可见的流；无法录制与自己无关的直播间"
-            }
+            Self::NeedsLocalClient => "只能录制本机微信客户端可见的流；无法录制与自己无关的直播间",
             Self::Unknown => "未登记的平台，按匿名公开处理",
         }
     }
@@ -207,7 +205,11 @@ pub fn backoff_multiplier(failures: u32) -> u32 {
 
 /// 连续失败后下一轮探测前应等待的时长。
 pub fn probe_wait(interval_secs: u64, failures: u32) -> Duration {
-    Duration::from_secs(interval_secs.max(1).saturating_mul(backoff_multiplier(failures) as u64))
+    Duration::from_secs(
+        interval_secs
+            .max(1)
+            .saturating_mul(backoff_multiplier(failures) as u64),
+    )
 }
 
 /// 列表接口暴露的「查询失败」状态。

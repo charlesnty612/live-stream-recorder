@@ -1425,7 +1425,9 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("data.sqlite3");
-        let pool = ConnectionManager::new_pool(db.to_str().unwrap()).await.unwrap();
+        let pool = ConnectionManager::new_pool(db.to_str().unwrap())
+            .await
+            .unwrap();
         let streamer = LiveStreamer {
             id: 1,
             url: "https://queue.example/1".to_string(),
@@ -1477,14 +1479,20 @@ mod tests {
         sqlx::query("INSERT INTO segments(session_id,path,container,state,start_ms,end_ms) VALUES(1,?,'flv','finished',0,0)")
             .bind(only.to_string_lossy().as_ref())
             .execute(ctx.pool()).await.unwrap();
-        assert!(sole_session_content(&ctx, &only).await, "本场唯一内容必须保留");
+        assert!(
+            sole_session_content(&ctx, &only).await,
+            "本场唯一内容必须保留"
+        );
 
         // 同场再加一条段 → 不再是唯一，可走碎片过滤
         let other = dir.path().join("other.flv");
         sqlx::query("INSERT INTO segments(session_id,path,container,state,start_ms,end_ms) VALUES(1,?,'flv','finished',0,0)")
             .bind(other.to_string_lossy().as_ref())
             .execute(ctx.pool()).await.unwrap();
-        assert!(!sole_session_content(&ctx, &only).await, "本场还有别的内容，不再是唯一");
+        assert!(
+            !sole_session_content(&ctx, &only).await,
+            "本场还有别的内容，不再是唯一"
+        );
 
         // 查不到的路径 → false（交给原删除分支，retention::remove 会拒删）
         assert!(!sole_session_content(&ctx, dir.path().join("missing.flv").as_path()).await);
@@ -1494,7 +1502,10 @@ mod tests {
         sqlx::query("INSERT INTO segments(session_id,path,container,state,start_ms,end_ms) VALUES(2,?,'flv','deleted',0,0)")
             .bind(deleted.to_string_lossy().as_ref())
             .execute(ctx.pool()).await.unwrap();
-        assert!(!sole_session_content(&ctx, &deleted).await, "deleted 段不算本场有效内容");
+        assert!(
+            !sole_session_content(&ctx, &deleted).await,
+            "deleted 段不算本场有效内容"
+        );
     }
 
     /// 追加 `expire=0` 的绕过已移除，任何直链都不再是「待剥离的绕过直链」，

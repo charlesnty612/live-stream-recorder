@@ -87,8 +87,8 @@ impl SixRoomLive {
     }
 
     async fn check_stream(&self) -> LiveResult<LiveStatus> {
-        let parsed = Url::parse(&self.url)
-            .map_err(|_| LiveError::custom("六间房直播间地址错误"))?;
+        let parsed =
+            Url::parse(&self.url).map_err(|_| LiveError::custom("六间房直播间地址错误"))?;
         let room_id = room_id(&parsed).ok_or_else(|| LiveError::custom("六间房直播间地址错误"))?;
         let page_url = format!("https://v.6.cn/{room_id}");
 
@@ -280,10 +280,7 @@ mod tests {
         let object = serde_json::json!({
             "content": { "1": { "flvtitle": "v55511076-222511043" } }
         });
-        assert_eq!(
-            flvtitle(&object).as_deref(),
-            Some("v55511076-222511043")
-        );
+        assert_eq!(flvtitle(&object).as_deref(), Some("v55511076-222511043"));
 
         let array = serde_json::json!({
             "content": [{ "flvtitle": "" }, { "flvtitle": "v1-2" }]
@@ -304,7 +301,10 @@ mod tests {
         };
         match plugin.check_stream(request).await.unwrap() {
             LiveStatus::Live { stream } => {
-                println!("{} | {} | {}", stream.name, stream.title, stream.raw_stream_url);
+                println!(
+                    "{} | {} | {}",
+                    stream.name, stream.title, stream.raw_stream_url
+                );
                 assert!(stream.raw_stream_url.ends_with(".flv"));
             }
             LiveStatus::Offline => panic!("10170 当前未开播，换一个在播房间再测"),

@@ -61,14 +61,14 @@ fn record_disk_probe_failure(dir: &Path, error: &io::Error) {
     let mut failures = DISK_PROBE_FAILURES
         .write()
         .unwrap_or_else(|error| error.into_inner());
-    let entry = failures.entry(dir.to_path_buf()).or_insert_with(|| {
-        DiskProbeFailure {
+    let entry = failures
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| DiskProbeFailure {
             dir: dir.display().to_string(),
             error: error.to_string(),
             consecutive_failures: 0,
             last_failed_at_ms: 0,
-        }
-    });
+        });
     entry.error = error.to_string();
     entry.consecutive_failures += 1;
     entry.last_failed_at_ms = now_ms();
@@ -1057,10 +1057,13 @@ pub fn spawn_sweeper(
             // 不再只认工作目录 `"."`。
             if tick.is_multiple_of(ORPHAN_SWEEP_EVERY_TICKS) {
                 let dirs = recording_dirs(&pool, &snapshot).await;
-                let deleted =
-                    sweep_orphan_parts_in_dirs(&pool, &dirs, ORPHAN_PART_MAX_AGE).await;
+                let deleted = sweep_orphan_parts_in_dirs(&pool, &dirs, ORPHAN_PART_MAX_AGE).await;
                 if deleted > 0 {
-                    info!(deleted, dirs = dirs.len(), "已清理超过 7 天的孤儿 .part 分段");
+                    info!(
+                        deleted,
+                        dirs = dirs.len(),
+                        "已清理超过 7 天的孤儿 .part 分段"
+                    );
                 }
             }
             tick = tick.wrapping_add(1);

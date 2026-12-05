@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::path::{Path, PathBuf};
-pub mod importer;
 pub mod brand;
+pub mod importer;
 pub mod skills;
 fn identifier(value: &str) -> bool {
     !value.is_empty()
@@ -127,7 +127,10 @@ pub async fn list(pool: &ConnectionPool, project: i64, kind: &str) -> Result<Vec
     check_kind(kind)?;
     exists(pool, project).await?;
     let mut result = if kind == "skill" {
-        skills::all().iter().map(|skill| json!({"id":skill["id"],"scope":"global","value":skill})).collect::<Vec<_>>()
+        skills::all()
+            .iter()
+            .map(|skill| json!({"id":skill["id"],"scope":"global","value":skill}))
+            .collect::<Vec<_>>()
     } else {
         vec![]
     };
@@ -238,7 +241,7 @@ pub async fn add_file(
     if bytes.is_empty() || bytes.len() > 200 * 1024 * 1024 {
         return Err(invalid("品牌文件必须小于 200 MB"));
     }
-    importer::validate(bytes,&extension)?;
+    importer::validate(bytes, &extension)?;
     let hash = format!("{:x}", Sha256::digest(bytes));
     let directory = root.join("editor-brand-assets");
     tokio::fs::create_dir_all(&directory)
@@ -274,7 +277,9 @@ pub async fn add_file(
         if existing.is_none() {
             let inserted=sqlx::query("INSERT INTO editor_brand_files(scope,project_id,kit,name,hash,extension) VALUES(?,?,?,?,?,?) ON CONFLICT(scope,kit,name) DO NOTHING")
                 .bind(&scope).bind(owner).bind(kit).bind(&name).bind(&hash).bind(&extension).execute(pool).await?;
-            if inserted.rows_affected()==1{return Ok(name)}
+            if inserted.rows_affected() == 1 {
+                return Ok(name);
+            }
             // A concurrent import claimed the name; compare content before allocating a suffix.
             continue;
         }

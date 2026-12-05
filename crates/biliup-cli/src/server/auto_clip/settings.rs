@@ -522,27 +522,21 @@ mod tests {
             asr_base_url: Some("https://attacker-asr.example/v1".into()),
             ..saved.clone()
         };
-        assert!(guard_env_key_destinations(
-            Some(&saved),
-            &with_asr,
-            Some("sk-from-env".into())
-        )
-        .is_err());
+        assert!(
+            guard_env_key_destinations(Some(&saved), &with_asr, Some("sk-from-env".into()))
+                .is_err()
+        );
 
         // 没保存过任何地址时，env key 不允许测任意新地址
-        assert!(guard_env_key_destinations(
-            None,
-            &moved,
-            Some("sk-from-env".into())
-        )
-        .is_err());
+        assert!(guard_env_key_destinations(None, &moved, Some("sk-from-env".into())).is_err());
     }
 
     #[test]
     fn an_environment_key_is_allowed_for_the_saved_addresses() {
         let saved = stored();
-        assert!(guard_env_key_destinations(Some(&saved), &saved, Some("sk-from-env".into()))
-            .is_ok());
+        assert!(
+            guard_env_key_destinations(Some(&saved), &saved, Some("sk-from-env".into())).is_ok()
+        );
         // 空 key 等于没设置，不触发隔离
         assert!(guard_env_key_destinations(Some(&saved), &saved, Some(" ".into())).is_ok());
         assert!(guard_env_key_destinations(Some(&saved), &saved, None).is_ok());

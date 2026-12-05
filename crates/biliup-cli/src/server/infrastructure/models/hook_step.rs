@@ -851,12 +851,8 @@ mod tests {
         let cmd = "ping -n 10 127.0.0.1 > nul";
         #[cfg(not(windows))]
         let cmd = "sleep 10";
-        let fut = step.execute_command_result_with_timeout(
-            cmd,
-            b"",
-            false,
-            Duration::from_millis(300),
-        );
+        let fut =
+            step.execute_command_result_with_timeout(cmd, b"", false, Duration::from_millis(300));
         let outcome = tokio::time::timeout(Duration::from_secs(4), fut).await;
         assert!(
             outcome.is_ok(),

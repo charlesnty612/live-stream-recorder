@@ -6,9 +6,13 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
 fn recording_facts(probe: &Value) -> bool {
-    ["width", "height"].iter().all(|key| probe[key].as_u64().is_some_and(|value| value > 0))
+    ["width", "height"]
+        .iter()
+        .all(|key| probe[key].as_u64().is_some_and(|value| value > 0))
         && probe["hasAudio"].is_boolean()
-        && probe["fps"].as_f64().is_some_and(|value| value.is_finite() && value > 0.)
+        && probe["fps"]
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value > 0.)
 }
 
 pub(super) async fn prepare(
@@ -32,15 +36,30 @@ pub(super) async fn prepare(
     super::resolve_sources(&mut tx, document).await?;
     tx.commit().await?;
     let fps = document.project["canvas"]["fps"].as_f64().unwrap();
-    let known: BTreeMap<String, Value> = saved.as_ref().into_iter()
+    let known: BTreeMap<String, Value> = saved
+        .as_ref()
+        .into_iter()
         .flat_map(|saved| saved.project["media"].as_array().into_iter().flatten())
         .filter(|media| recording_facts(&media["probe"]))
-        .map(|media| (media["path"].as_str().unwrap().to_string(), media["probe"].clone()))
+        .map(|media| {
+            (
+                media["path"].as_str().unwrap().to_string(),
+                media["probe"].clone(),
+            )
+        })
         .collect();
     // A recording can be referenced by several media IDs. Its source range is kept
     // per identity; the width, frame rate and audio presence belong to the file.
-    let sources: BTreeMap<String, MediaSource> = document.project["media"].as_array().unwrap().iter()
-        .map(|media| (media["path"].as_str().unwrap().to_string(), document.sources[media["id"].as_str().unwrap()].clone()))
+    let sources: BTreeMap<String, MediaSource> = document.project["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|media| {
+            (
+                media["path"].as_str().unwrap().to_string(),
+                document.sources[media["id"].as_str().unwrap()].clone(),
+            )
+        })
         .collect();
     let facts: BTreeMap<String, Value> = stream::iter(sources)
         .map(|(path, source)| {

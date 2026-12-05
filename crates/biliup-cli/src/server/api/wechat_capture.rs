@@ -118,11 +118,13 @@ pub(crate) fn resolve_record_target(
             )
         }
         None => {
-            let url = request.url.as_deref().ok_or(RecordTargetError::InvalidUrl)?;
+            let url = request
+                .url
+                .as_deref()
+                .ok_or(RecordTargetError::InvalidUrl)?;
             // BUG-04：oneshot 不能只看 scheme 放行——内层 u= 必须过白名单校验。
             if is_oneshot(url) {
-                let target =
-                    decode_oneshot(url).ok_or(RecordTargetError::InvalidUrl)?;
+                let target = decode_oneshot(url).ok_or(RecordTargetError::InvalidUrl)?;
                 if !oneshot_stream_url_allowed(&target.stream_url) {
                     return Err(RecordTargetError::InvalidUrl);
                 }
@@ -138,9 +140,9 @@ pub(crate) fn resolve_record_target(
     } else {
         encode_oneshot(&real_url, title.as_deref(), name.as_deref())
     };
-    let remark = name.or(title).unwrap_or_else(|| {
-        format!("视频号直播_{}", chrono::Local::now().format("%Y%m%d_%H%M"))
-    });
+    let remark = name
+        .or(title)
+        .unwrap_or_else(|| format!("视频号直播_{}", chrono::Local::now().format("%Y%m%d_%H%M")));
     Ok(RecordTarget { url, remark })
 }
 
@@ -259,9 +261,7 @@ pub async fn record(
         Err(AddStreamerError::InvalidUrl(reason)) => {
             error_response(StatusCode::BAD_REQUEST, reason)
         }
-        Err(AddStreamerError::Duplicate(reason)) => {
-            error_response(StatusCode::CONFLICT, reason)
-        }
+        Err(AddStreamerError::Duplicate(reason)) => error_response(StatusCode::CONFLICT, reason),
         Err(AddStreamerError::Internal(report)) => report_to_response(report),
     }
 }
@@ -360,7 +360,10 @@ mod tests {
         let target = resolve_record_target(&request, &[]).expect("视频号 m3u8 应被接受");
         assert_eq!(target.remark, "主播甲");
         let decoded = decode_oneshot(&target.url).expect("落库地址应是合法 oneshot");
-        assert_eq!(decoded.stream_url, "https://finder.video.qq.com/live/abc.m3u8");
+        assert_eq!(
+            decoded.stream_url,
+            "https://finder.video.qq.com/live/abc.m3u8"
+        );
         assert_eq!(decoded.title.as_deref(), Some("测试直播"));
         assert_eq!(decoded.name.as_deref(), Some("主播甲"));
     }

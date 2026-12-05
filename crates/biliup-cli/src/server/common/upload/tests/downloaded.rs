@@ -178,7 +178,9 @@ async fn default_cleanup_only_happens_when_a_upload_template_exists() {
     let ctx = context(dir.path(), None, None).await;
     let video = dir.path().join("video.mp4");
     std::fs::write(&video, b"video").unwrap();
-    execute_postprocessor(vec![video.clone()], &ctx).await.unwrap();
+    execute_postprocessor(vec![video.clone()], &ctx)
+        .await
+        .unwrap();
     assert!(
         video.exists(),
         "没有投稿模板时默认保留录像，不能「录完就删」"
@@ -189,7 +191,9 @@ async fn default_cleanup_only_happens_when_a_upload_template_exists() {
     let ctx = context_with_template(dir.path(), None, None, true).await;
     let video = dir.path().join("video.mp4");
     std::fs::write(&video, b"video").unwrap();
-    execute_postprocessor(vec![video.clone()], &ctx).await.unwrap();
+    execute_postprocessor(vec![video.clone()], &ctx)
+        .await
+        .unwrap();
     assert!(!video.exists(), "有投稿模板时缺省后处理是 rm");
 
     // 分支 3：显式配了 rm → 删（有无模板都一样）。
@@ -223,7 +227,9 @@ async fn default_cleanup_only_happens_when_a_upload_template_exists() {
     .await;
     let video = dir.path().join("video.mp4");
     std::fs::write(&video, b"video").unwrap();
-    execute_postprocessor(vec![video.clone()], &ctx).await.unwrap();
+    execute_postprocessor(vec![video.clone()], &ctx)
+        .await
+        .unwrap();
     assert!(video.exists(), "Run 步骤不应删除录像");
 }
 

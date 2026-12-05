@@ -23,27 +23,47 @@ pub(super) const FORMATS: &str = "mov,matroska,webm,avi,flv,mpegts,mpeg,mp3,wav,
 /// Timeline IDs survive file replacement; reuse files by their immutable registered path.
 pub(crate) fn prepare_media(project: &Value, incoming: &Value) -> Result<(Value, bool), Error> {
     let mut media = incoming.clone();
-    let base = media["id"].as_str().ok_or_else(|| invalid("素材标识无效"))?.to_owned();
-    let all = project["media"].as_array().ok_or_else(|| invalid("工程素材无效"))?;
-    if let Some(existing) = all.iter().find(|m| m["path"] == media["path"] && m["kind"] == media["kind"]) {
+    let base = media["id"]
+        .as_str()
+        .ok_or_else(|| invalid("素材标识无效"))?
+        .to_owned();
+    let all = project["media"]
+        .as_array()
+        .ok_or_else(|| invalid("工程素材无效"))?;
+    if let Some(existing) = all
+        .iter()
+        .find(|m| m["path"] == media["path"] && m["kind"] == media["kind"])
+    {
         media["id"] = existing["id"].clone();
         return Ok((media, true));
     }
     let mut taken = std::collections::HashSet::new();
-    for entry in all.iter().chain(project["scenes"].as_array().into_iter().flatten()) {
-        if let Some(id) = entry["id"].as_str() { taken.insert(id); }
+    for entry in all
+        .iter()
+        .chain(project["scenes"].as_array().into_iter().flatten())
+    {
+        if let Some(id) = entry["id"].as_str() {
+            taken.insert(id);
+        }
     }
     for track in project["tracks"].as_array().into_iter().flatten() {
-        if let Some(id) = track["id"].as_str() { taken.insert(id); }
+        if let Some(id) = track["id"].as_str() {
+            taken.insert(id);
+        }
         for item in track["items"].as_array().into_iter().flatten() {
-            if let Some(id) = item["id"].as_str() { taken.insert(id); }
+            if let Some(id) = item["id"].as_str() {
+                taken.insert(id);
+            }
         }
     }
     if taken.contains(base.as_str()) {
         let mut suffix = 1;
         loop {
             let id = format!("{base}-{suffix}");
-            if !taken.contains(id.as_str()) { media["id"] = json!(id); break; }
+            if !taken.contains(id.as_str()) {
+                media["id"] = json!(id);
+                break;
+            }
             suffix += 1;
         }
     }
@@ -85,9 +105,12 @@ pub async fn path(pool: &ConnectionPool, id: &str) -> Result<PathBuf, Error> {
 
 /// Metadata parsing uses input streams only: the null output also prints streams.
 pub(crate) fn metadata(text: &str) -> Result<(String, Option<i64>, Value, &'static str), String> {
-    metadata_with_image(text,false)
+    metadata_with_image(text, false)
 }
-fn metadata_with_image(text:&str,avif:bool)->Result<(String,Option<i64>,Value,&'static str),String>{
+fn metadata_with_image(
+    text: &str,
+    avif: bool,
+) -> Result<(String, Option<i64>, Value, &'static str), String> {
     let input = text.split("Output #").next().unwrap_or(text);
     let video = input.lines().find(|line| {
         line.contains("Stream #") && line.contains("Video:") && !line.contains("attached pic")
@@ -95,20 +118,21 @@ fn metadata_with_image(text:&str,avif:bool)->Result<(String,Option<i64>,Value,&'
     let audio = input
         .lines()
         .any(|line| line.contains("Stream #") && line.contains("Audio:"));
-    let image = avif || input.lines().any(|line| {
-        line.starts_with("Input #0,")
-            && [
-                "png_pipe",
-                "jpeg_pipe",
-                "webp_pipe",
-                "bmp_pipe",
-                "tiff_pipe",
-                "Input #0, gif,",
-                "Input #0, avif,",
-            ]
-            .iter()
-            .any(|format| line.contains(format))
-    });
+    let image = avif
+        || input.lines().any(|line| {
+            line.starts_with("Input #0,")
+                && [
+                    "png_pipe",
+                    "jpeg_pipe",
+                    "webp_pipe",
+                    "bmp_pipe",
+                    "tiff_pipe",
+                    "Input #0, gif,",
+                    "Input #0, avif,",
+                ]
+                .iter()
+                .any(|format| line.contains(format))
+        });
     if video.is_none() && !audio {
         return Err("文件中没有可导入的视频、音频或图片".into());
     }
@@ -333,46 +357,70 @@ pub async fn upload(
         }
     }
     let asset_id = format!("{:x}", hash.finalize());
-    let svg=name.to_ascii_lowercase().ends_with(".svg") && capture.is_none();
+    let svg = name.to_ascii_lowercase().ends_with(".svg") && capture.is_none();
     let (kind, duration_ms, mut probe, extension) = if svg {
-        if size>super::svg::MAX_BYTES as u64{return Err("SVG 文件不能超过 10 MiB".into())}
-        let text=tokio::fs::read_to_string(&temp).await.map_err(|_|"SVG 必须是 UTF-8 文本")?;
-        let (width,height)=super::svg::size(&text)?;
-        ("image".to_string(),None,json!({"width":width,"height":height,"hasAudio":false}),"svg")
+        if size > super::svg::MAX_BYTES as u64 {
+            return Err("SVG 文件不能超过 10 MiB".into());
+        }
+        let text = tokio::fs::read_to_string(&temp)
+            .await
+            .map_err(|_| "SVG 必须是 UTF-8 文本")?;
+        let (width, height) = super::svg::size(&text)?;
+        (
+            "image".to_string(),
+            None,
+            json!({"width":width,"height":height,"hasAudio":false}),
+            "svg",
+        )
     } else {
-    let mut command = crate::tools::ffmpeg_command();
-    command
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-format_whitelist",
-            FORMATS,
-            "-i",
-        ])
-        .arg(&temp)
-        .args([
-            "-map",
-            "0:v:0?",
-            "-map",
-            "0:a:0?",
-            "-frames:v",
-            "1",
-            "-frames:a",
-            "1",
-            "-t",
-            "0.05",
-            "-f",
-            "null",
-            "-",
-        ]);
-    let output = engine::run_process(command, &cancel, Duration::from_secs(30), |_, _| {}).await?;
-    let mut header=Vec::new();
-    tokio::fs::File::open(&temp).await.map_err(|e|e.to_string())?.take(64).read_to_end(&mut header).await.map_err(|e|e.to_string())?;
-    // AVIF uses the MOV/ISO-BMFF demuxer in some FFmpeg builds. Trust the brands, not the label.
-    let avif=header.get(4..8)==Some(b"ftyp")&&(header.get(8..12).is_some_and(|brand|matches!(brand,b"avif"|b"avis"))||header.get(16..).is_some_and(|brands|brands.chunks_exact(4).any(|brand|matches!(brand,b"avif"|b"avis"))));
-    metadata_with_image(&output,avif)?
+        let mut command = crate::tools::ffmpeg_command();
+        command
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-format_whitelist",
+                FORMATS,
+                "-i",
+            ])
+            .arg(&temp)
+            .args([
+                "-map",
+                "0:v:0?",
+                "-map",
+                "0:a:0?",
+                "-frames:v",
+                "1",
+                "-frames:a",
+                "1",
+                "-t",
+                "0.05",
+                "-f",
+                "null",
+                "-",
+            ]);
+        let output =
+            engine::run_process(command, &cancel, Duration::from_secs(30), |_, _| {}).await?;
+        let mut header = Vec::new();
+        tokio::fs::File::open(&temp)
+            .await
+            .map_err(|e| e.to_string())?
+            .take(64)
+            .read_to_end(&mut header)
+            .await
+            .map_err(|e| e.to_string())?;
+        // AVIF uses the MOV/ISO-BMFF demuxer in some FFmpeg builds. Trust the brands, not the label.
+        let avif = header.get(4..8) == Some(b"ftyp")
+            && (header
+                .get(8..12)
+                .is_some_and(|brand| matches!(brand, b"avif" | b"avis"))
+                || header.get(16..).is_some_and(|brands| {
+                    brands
+                        .chunks_exact(4)
+                        .any(|brand| matches!(brand, b"avif" | b"avis"))
+                }));
+        metadata_with_image(&output, avif)?
     };
     let output = std::path::absolute(directory.join(format!("{asset_id}.{extension}")))
         .map_err(|e| e.to_string())?;

@@ -100,12 +100,18 @@ pub async fn load_for_render(
     document: &Value,
     items: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>, Error> {
-    let sources = document["tracks"].as_array().into_iter().flatten()
+    let sources = document["tracks"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|track| track["hidden"] != true && track["kind"] != "audio")
         .flat_map(|track| track["items"].as_array().into_iter().flatten())
         .filter(|item| item["type"] == "graphic")
-        .filter(|item| items.is_none_or(|ids| item["id"].as_str().is_some_and(|id| ids.contains(id))))
-        .filter_map(|item| item["src"].as_str().map(str::to_string)).collect();
+        .filter(|item| {
+            items.is_none_or(|ids| item["id"].as_str().is_some_and(|id| ids.contains(id)))
+        })
+        .filter_map(|item| item["src"].as_str().map(str::to_string))
+        .collect();
     load_references(pool, project, sources).await
 }
 async fn load_references(

@@ -188,8 +188,14 @@ pub async fn serve_on(
     let config = Arc::new(RwLock::new(loaded_config));
     server::auto_clip::runner::install(conn_pool.clone(), config.clone()).await;
     let download_manager = DownloadManager::new(
-        config.read().unwrap_or_else(|error| error.into_inner()).pool1_size,
-        config.read().unwrap_or_else(|error| error.into_inner()).pool2_size,
+        config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .pool1_size,
+        config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .pool2_size,
         conn_pool.clone(),
     );
     let service_register = ServiceRegister::new(
@@ -252,7 +258,10 @@ fn validate_server_exposure(addr: SocketAddr, auth: bool) -> AppResult<()> {
 
 async fn import_config_streamers(path: &Path, service_register: &ServiceRegister) -> AppResult<()> {
     let streamers: Vec<_> = {
-        let config = service_register.config.read().unwrap_or_else(|error| error.into_inner());
+        let config = service_register
+            .config
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
         config
             .streamers
             .iter()
@@ -377,8 +386,16 @@ async fn import_database_streamers(service_register: &ServiceRegister) -> AppRes
             Ok(()) => imported += 1,
             Err(error) => {
                 let reason = format!("{error:#}");
-                tracing::error!(id = live_streamer.id, url = live_streamer.url, reason, "从数据库导入主播失败，已跳过该房间");
-                failed.push(format!("{}（{}）：{reason}", live_streamer.remark, live_streamer.url));
+                tracing::error!(
+                    id = live_streamer.id,
+                    url = live_streamer.url,
+                    reason,
+                    "从数据库导入主播失败，已跳过该房间"
+                );
+                failed.push(format!(
+                    "{}（{}）：{reason}",
+                    live_streamer.remark, live_streamer.url
+                ));
             }
         }
     }
@@ -1005,16 +1022,18 @@ mod config_import_rollback_tests {
         // —— 场景一：已有模板被覆盖，已有直播间被改写 ——
         let mut old_tpl = template("config:覆盖");
         old_tpl.title = Some("用户旧标题".into());
-        let existing_tpl = repositories::upsert_upload_streamer_by_template_name(
-            &register.pool,
-            old_tpl,
-        )
-        .await
-        .unwrap();
+        let existing_tpl =
+            repositories::upsert_upload_streamer_by_template_name(&register.pool, old_tpl)
+                .await
+                .unwrap();
         assert!(existing_tpl.inserted);
         let original_room = repositories::upsert_live_streamer_by_url(
             &register.pool,
-            room("https://a/overwrite", "用户原名", Some(existing_tpl.streamer.id)),
+            room(
+                "https://a/overwrite",
+                "用户原名",
+                Some(existing_tpl.streamer.id),
+            ),
         )
         .await
         .unwrap();
@@ -1023,14 +1042,15 @@ mod config_import_rollback_tests {
         // 导入覆盖：同名模板与新房间关联都写进库。
         let mut new_tpl = template("config:覆盖");
         new_tpl.title = Some("配置文件新标题".into());
-        let overwritten_tpl = repositories::upsert_upload_streamer_by_template_name(
-            &register.pool,
-            new_tpl,
-        )
-        .await
-        .unwrap();
+        let overwritten_tpl =
+            repositories::upsert_upload_streamer_by_template_name(&register.pool, new_tpl)
+                .await
+                .unwrap();
         assert!(!overwritten_tpl.inserted);
-        assert_eq!(overwritten_tpl.streamer.title.as_deref(), Some("配置文件新标题"));
+        assert_eq!(
+            overwritten_tpl.streamer.title.as_deref(),
+            Some("配置文件新标题")
+        );
         let overwritten_room = repositories::upsert_live_streamer_by_url(
             &register.pool,
             room(
@@ -1046,11 +1066,12 @@ mod config_import_rollback_tests {
         // add_room 失败：先还原直播间，再还原被覆盖的模板。
         rollback_imported_room(&register.pool, &overwritten_room, Some(&overwritten_tpl)).await;
 
-        let tpl_after: String = sqlx::query_scalar("SELECT title FROM uploadstreamers WHERE id = ?")
-            .bind(existing_tpl.streamer.id)
-            .fetch_one(&register.pool)
-            .await
-            .unwrap();
+        let tpl_after: String =
+            sqlx::query_scalar("SELECT title FROM uploadstreamers WHERE id = ?")
+                .bind(existing_tpl.streamer.id)
+                .fetch_one(&register.pool)
+                .await
+                .unwrap();
         assert_eq!(tpl_after, "用户旧标题", "被覆盖的模板要恢复旧内容");
         let room_after = repositories::get_streamer(&register.pool, original_room.streamer.id)
             .await
@@ -1087,15 +1108,23 @@ mod config_import_rollback_tests {
             "本次新建的模板必须被删"
         );
         // 直接驱动单模板回滚分支（命中已有行时的旧值写回）也覆盖到。
-        rollback_upload_template(&register.pool, Some(&overwritten_tpl), "覆盖", "https://a/x")
-            .await;
+        rollback_upload_template(
+            &register.pool,
+            Some(&overwritten_tpl),
+            "覆盖",
+            "https://a/x",
+        )
+        .await;
         let tpl_after_again: String =
             sqlx::query_scalar("SELECT title FROM uploadstreamers WHERE id = ?")
                 .bind(existing_tpl.streamer.id)
                 .fetch_one(&register.pool)
                 .await
                 .unwrap();
-        assert_eq!(tpl_after_again, "用户旧标题", "重复回滚也不能破坏已恢复的旧值");
+        assert_eq!(
+            tpl_after_again, "用户旧标题",
+            "重复回滚也不能破坏已恢复的旧值"
+        );
     }
 
     /// `to_upload_streamer_insert` 的错误（如 `tid` 越界）必须在写库之前就暴露：

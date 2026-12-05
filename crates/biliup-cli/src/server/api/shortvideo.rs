@@ -34,11 +34,29 @@ const MAX_COOKIE_BYTES: usize = 16 * 1024;
 const COOKIE_MAX_AGE_SECS: i64 = 30 * 24 * 3600;
 /// 允许写入抖音 cookie 的字段名；解析时逐项校验，拒绝未知字段。
 const COOKIE_FIELD_WHITELIST: &[&str] = &[
-    "ttwid", "uifid", "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt",
-    "uid_tt_ss", "odin_tt", "passport_csrf_token", "passport_csrf_token_default",
-    "msToken", "s_v_web_id", "tt_scid", "store-country-code", "store-country-code-src",
-    "d_ticket", "downloadSim", "time_zone", "device_web_cpu_core", "device_web_memory_size",
-    "fp", "ttwid_ss",
+    "ttwid",
+    "uifid",
+    "sessionid",
+    "sessionid_ss",
+    "sid_tt",
+    "sid_guard",
+    "uid_tt",
+    "uid_tt_ss",
+    "odin_tt",
+    "passport_csrf_token",
+    "passport_csrf_token_default",
+    "msToken",
+    "s_v_web_id",
+    "tt_scid",
+    "store-country-code",
+    "store-country-code-src",
+    "d_ticket",
+    "downloadSim",
+    "time_zone",
+    "device_web_cpu_core",
+    "device_web_memory_size",
+    "fp",
+    "ttwid_ss",
 ];
 
 // ---- bridge 回调 token ----
@@ -180,12 +198,12 @@ fn build_shortvideo_client() -> reqwest::Client {
              (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
         )
         .timeout(Duration::from_secs(60))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            match shortvideo_redirect_allowed(attempt.previous().len(), attempt.url()) {
+        .redirect(reqwest::redirect::Policy::custom(
+            |attempt| match shortvideo_redirect_allowed(attempt.previous().len(), attempt.url()) {
                 Ok(()) => attempt.follow(),
                 Err(msg) => attempt.error(msg),
-            }
-        }))
+            },
+        ))
         .build()
         .unwrap_or_else(|error| {
             tracing::error!(%error, "短视频客户端构建失败，降级为禁止重定向客户端");
@@ -238,13 +256,17 @@ impl ShortVideoService {
             let list: Vec<&Task> = tasks.values().collect();
             match serde_json::to_string_pretty(&list) {
                 Ok(text) => {
-                    if let Err(error) = write_atomic(&data_dir.join("tasks.json"), text.as_bytes()) {
+                    if let Err(error) = write_atomic(&data_dir.join("tasks.json"), text.as_bytes())
+                    {
                         tracing::warn!(%error, "短视频启动对账写盘失败");
                     }
                 }
                 Err(error) => tracing::warn!(%error, "短视频启动对账序列化失败"),
             }
-            tracing::info!(count = recovered, "短视频启动对账：中断任务已转为可重试失败");
+            tracing::info!(
+                count = recovered,
+                "短视频启动对账：中断任务已转为可重试失败"
+            );
         }
 
         let history: HashMap<String, HistoryEntry> =
@@ -301,10 +323,11 @@ impl ShortVideoService {
         let text = text.map_err(|error| error.to_string())?;
         let path = self.data_dir.join("tasks.json");
         let bytes = text.into_bytes();
-        let result = tokio::task::spawn_blocking(move || write_atomic_blocking(&path, &bytes, false))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string());
+        let result =
+            tokio::task::spawn_blocking(move || write_atomic_blocking(&path, &bytes, false))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string());
         drop(disk_guard);
         self.record_persist(&result).await;
         result
@@ -322,9 +345,10 @@ impl ShortVideoService {
             serde_json::to_string_pretty(&*history)
         };
         let text = text.map_err(|error| error.to_string())?;
-        let result = write_atomic_async(&self.data_dir.join("history.json"), text.as_bytes(), false)
-            .await
-            .map_err(|error| error.to_string());
+        let result =
+            write_atomic_async(&self.data_dir.join("history.json"), text.as_bytes(), false)
+                .await
+                .map_err(|error| error.to_string());
         self.record_persist(&result).await;
         result
     }
@@ -451,7 +475,8 @@ impl ShortVideoService {
                 }
                 return;
             }
-            self.update_item(task_id, item.seq, "running", 0, None).await;
+            self.update_item(task_id, item.seq, "running", 0, None)
+                .await;
             let result = match item.kind.as_str() {
                 "video" => {
                     if let Some(choice) = quality {
@@ -496,9 +521,11 @@ impl ShortVideoService {
                     let index = item.seq.saturating_sub(1);
                     if let Some(image) = detail.images.get(index) {
                         let ext = extension_from(&image.url, None, "jpg");
-                        let path = dir
-                            .join(format!("{}_images", base))
-                            .join(format!("{:02}.{}", index + 1, ext));
+                        let path = dir.join(format!("{}_images", base)).join(format!(
+                            "{:02}.{}",
+                            index + 1,
+                            ext
+                        ));
                         download_asset(
                             &self.client,
                             &image.url,
@@ -699,7 +726,8 @@ fn evict_terminal_tasks(tasks: &mut HashMap<u64, Task>, now: i64) -> usize {
     let mut victims: Vec<u64> = tasks
         .values()
         .filter(|task| {
-            is_terminal_status(&task.status) && now.saturating_sub(task.updated_at) > TASK_RETENTION_SECS
+            is_terminal_status(&task.status)
+                && now.saturating_sub(task.updated_at) > TASK_RETENTION_SECS
         })
         .map(|task| task.id)
         .collect();
@@ -826,14 +854,14 @@ fn set_private_file_permissions(path: &std::path::Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn set_private_file_permissions_windows(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows_sys::Win32::Security::Authorization::{
-        SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS,
+        EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW,
         TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        TOKEN_QUERY, TOKEN_USER, TokenUser, ACL, PSID,
+        ACL, DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -876,7 +904,11 @@ fn set_private_file_permissions_windows(path: &std::path::Path) -> std::io::Resu
             return Err(std::io::Error::from_raw_os_error(rc as i32));
         }
 
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         let set_rc = SetNamedSecurityInfoW(
             wide.as_ptr(),
             SE_FILE_OBJECT,
@@ -903,9 +935,7 @@ fn load_valid_cookie(data_dir: &std::path::Path) -> String {
         tracing::warn!("短视频 cookie.json 解析失败，已忽略");
         return String::new();
     };
-    if payload.saved_at <= 0
-        || now_secs().saturating_sub(payload.saved_at) > COOKIE_MAX_AGE_SECS
-    {
+    if payload.saved_at <= 0 || now_secs().saturating_sub(payload.saved_at) > COOKIE_MAX_AGE_SECS {
         tracing::warn!("短视频 cookie 已过期，需要重新设置");
         return String::new();
     }
@@ -1082,8 +1112,11 @@ pub fn bridge_register_session(
     session: String,
 ) -> Result<(String, tokio::sync::oneshot::Receiver<String>), BridgeRegisterError> {
     let token = random_bridge_token();
-    let mut registry = bridge_registry().lock().map_err(|_| BridgeRegisterError::CapacityFull)?;
-    let receiver = register_bridge_token_in(&mut registry, Some(session), Instant::now(), token.clone())?;
+    let mut registry = bridge_registry()
+        .lock()
+        .map_err(|_| BridgeRegisterError::CapacityFull)?;
+    let receiver =
+        register_bridge_token_in(&mut registry, Some(session), Instant::now(), token.clone())?;
     Ok((token, receiver))
 }
 
@@ -1091,7 +1124,9 @@ pub fn bridge_register_session(
 /// 容量打满时返回空 token + 已断开的 receiver，日志只记容量事件不记 token。
 pub fn bridge_register() -> (String, tokio::sync::oneshot::Receiver<String>) {
     let token = random_bridge_token();
-    let mut registry = bridge_registry().lock().expect("bridge registry mutex poisoned");
+    let mut registry = bridge_registry()
+        .lock()
+        .expect("bridge registry mutex poisoned");
     match register_bridge_token_in(&mut registry, None, Instant::now(), token.clone()) {
         Ok(receiver) => (token, receiver),
         Err(_) => {
@@ -1186,14 +1221,10 @@ pub async fn bridge_callback(
         .and_then(|value| value.to_str().ok())
         .or(payload.session.as_deref());
     let outcome = {
-        let mut registry = bridge_registry().lock().expect("bridge registry mutex poisoned");
-        consume_bridge_token_in(
-            &mut registry,
-            token,
-            session,
-            payload.data,
-            Instant::now(),
-        )
+        let mut registry = bridge_registry()
+            .lock()
+            .expect("bridge registry mutex poisoned");
+        consume_bridge_token_in(&mut registry, token, session, payload.data, Instant::now())
     };
     match outcome {
         BridgeConsumeOutcome::Delivered => StatusCode::OK,
@@ -1254,7 +1285,10 @@ fn is_batch_source(url: &str) -> bool {
         .path_segments()
         .map(|segments| segments.filter(|segment| !segment.is_empty()).collect())
         .unwrap_or_default();
-    matches!(segments.first().copied(), Some("user" | "collection" | "mix"))
+    matches!(
+        segments.first().copied(),
+        Some("user" | "collection" | "mix")
+    )
 }
 
 pub async fn enumerate(
@@ -1319,7 +1353,12 @@ pub async fn parse(
         .url
         .or(request.text)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "请粘贴抖音分享链接或文案".to_string()))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "请粘贴抖音分享链接或文案".to_string(),
+            )
+        })?;
     let detail = service
         .douyin
         .parse_input(&input)
@@ -1421,11 +1460,7 @@ async fn enqueue(
     tasks.insert(id, task);
     drop(tasks);
     let control = Arc::new(RunControl::default());
-    service
-        .cancels
-        .lock()
-        .await
-        .insert(id, control.clone());
+    service.cancels.lock().await.insert(id, control.clone());
     if let Err(error) = service.persist_tasks().await {
         tracing::error!(error = %error, "任务快照落盘失败");
     }
@@ -1550,14 +1585,15 @@ pub async fn batch(
 }
 
 /// 任务列表分页 + 稳定排序（updated_at 降序、id 降序作 tie-break）。
-pub async fn list_tasks(
-    _caller: Caller,
-    Query(page): Query<Pagination>,
-) -> Json<Vec<Task>> {
+pub async fn list_tasks(_caller: Caller, Query(page): Query<Pagination>) -> Json<Vec<Task>> {
     let service = service();
     let tasks = service.tasks.lock().await;
     let mut list: Vec<Task> = tasks.values().cloned().collect();
-    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+    list.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Json(paginate(list, page.page, page.page_size))
 }
 
@@ -1611,7 +1647,10 @@ pub async fn retry_task(
             return Err((StatusCode::NOT_FOUND, "任务不存在".to_string()));
         };
         if task.status != "failed" && task.status != "cancelled" {
-            return Err((StatusCode::CONFLICT, "只有失败或取消的任务可以重试".to_string()));
+            return Err((
+                StatusCode::CONFLICT,
+                "只有失败或取消的任务可以重试".to_string(),
+            ));
         }
         task.status = "pending".to_string();
         task.error = None;
@@ -1630,11 +1669,7 @@ pub async fn retry_task(
         control.superseded.store(true, Ordering::Relaxed);
     }
     let control = Arc::new(RunControl::default());
-    service
-        .cancels
-        .lock()
-        .await
-        .insert(id, control.clone());
+    service.cancels.lock().await.insert(id, control.clone());
     if let Err(error) = service.persist_tasks().await {
         tracing::error!(error = %error, "任务快照落盘失败");
     }
@@ -1650,15 +1685,13 @@ pub async fn retry_task(
 }
 
 /// 历史列表分页 + 稳定排序（downloaded_at 降序，其余字段作 tie-break）。
-pub async fn history(
-    _caller: Caller,
-    Query(page): Query<Pagination>,
-) -> Json<Vec<HistoryEntry>> {
+pub async fn history(_caller: Caller, Query(page): Query<Pagination>) -> Json<Vec<HistoryEntry>> {
     let service = service();
     let history = service.history.lock().await;
     let mut list: Vec<HistoryEntry> = history.values().cloned().collect();
     list.sort_by(|a, b| {
-        b.downloaded_at.cmp(&a.downloaded_at)
+        b.downloaded_at
+            .cmp(&a.downloaded_at)
             .then_with(|| a.aweme_id.cmp(&b.aweme_id))
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| a.quality.cmp(&b.quality))
@@ -1706,8 +1739,8 @@ pub async fn set_cookie(
 ) -> Result<Json<CookieStatus>, (StatusCode, String)> {
     let service = service();
     // 长度上限 + 字段白名单；错误信息不含 cookie 原文。
-    let cookie = validate_cookie(request.cookie.trim())
-        .map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let cookie =
+        validate_cookie(request.cookie.trim()).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let payload = serde_json::json!({ "cookie": cookie, "saved_at": now_secs() });
     let cookie_path = service.data_dir.join("cookie.json");
     let payload_text = serde_json::to_string_pretty(&payload)
@@ -1735,7 +1768,6 @@ pub async fn clear_cookie(_caller: Caller) -> Result<Json<CookieStatus>, (Status
     service.douyin.set_cookie(None).await;
     Ok(cookie_status(_caller).await)
 }
-
 
 #[cfg(test)]
 mod bug12_storage_status_tests {
@@ -1822,7 +1854,10 @@ mod p1_02_persist_tests {
     async fn finish_cancelled_persists_task_and_items() {
         let dir = tempfile::tempdir().unwrap();
         let svc = ShortVideoService::with_data_dir(dir.path().to_path_buf());
-        { let mut tasks = svc.tasks.lock().await; tasks.insert(1, running_task()); }
+        {
+            let mut tasks = svc.tasks.lock().await;
+            tasks.insert(1, running_task());
+        }
         svc.finish_cancelled(1).await.unwrap();
         // 内存态：task 与 pending/running item 都转 cancelled，done item 不变
         let t = svc.tasks.lock().await.get(&1).cloned().unwrap();
@@ -1842,7 +1877,10 @@ mod p1_02_persist_tests {
     async fn fail_task_persists_error_and_item_status() {
         let dir = tempfile::tempdir().unwrap();
         let svc = ShortVideoService::with_data_dir(dir.path().to_path_buf());
-        { let mut tasks = svc.tasks.lock().await; tasks.insert(1, running_task()); }
+        {
+            let mut tasks = svc.tasks.lock().await;
+            tasks.insert(1, running_task());
+        }
         svc.fail_task(1, "网络失败".into()).await.unwrap();
         let t = svc.tasks.lock().await.get(&1).cloned().unwrap();
         assert_eq!(t.status, "failed");
@@ -1897,7 +1935,10 @@ mod p1_02_persist_tests {
         let captured = old.clone();
         old.superseded.store(true, Ordering::Relaxed);
         let fresh = Arc::new(RunControl::default());
-        assert!(captured.is_stopped(), "旧 run_task 必须感知 superseded 退出");
+        assert!(
+            captured.is_stopped(),
+            "旧 run_task 必须感知 superseded 退出"
+        );
         assert!(!fresh.is_stopped(), "新 run_task 应继续");
     }
 

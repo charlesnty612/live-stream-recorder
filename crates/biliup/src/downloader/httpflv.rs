@@ -4,8 +4,8 @@ use crate::downloader::flv_parser::{
 };
 use crate::downloader::flv_writer::{FlvFile, FlvTag, TagDataHeader};
 use crate::downloader::preview::{self, ChunkKind, PreviewSink};
-use crate::downloader::util::{LifecycleFile, Segmentable};
 pub use crate::downloader::util::EmptyStreamPolicy;
+use crate::downloader::util::{LifecycleFile, Segmentable};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use nom::{Err, IResult};
 use reqwest::Response;
@@ -1052,11 +1052,7 @@ mod tests {
     async fn record_unsegmented_with_policy(
         body: reqwest::Body,
         policy: super::EmptyStreamPolicy,
-    ) -> (
-        crate::downloader::error::Result<()>,
-        Vec<u8>,
-        Vec<String>,
-    ) {
+    ) -> (crate::downloader::error::Result<()>, Vec<u8>, Vec<String>) {
         use crate::downloader::util::{LifecycleFile, Segmentable};
         use std::sync::{Arc, Mutex};
 
@@ -1066,9 +1062,10 @@ mod tests {
         let file_stem = dir.path().join("rec");
         let names = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&names);
-        let file = LifecycleFile::with_hook(file_stem.to_str().unwrap(), "flv", move |name: &str| {
-            sink.lock().unwrap().push(name.to_string());
-        });
+        let file =
+            LifecycleFile::with_hook(file_stem.to_str().unwrap(), "flv", move |name: &str| {
+                sink.lock().unwrap().push(name.to_string());
+            });
         let result = super::parse_flv_with_policy(
             connection,
             file,

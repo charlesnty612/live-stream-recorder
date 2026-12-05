@@ -185,10 +185,8 @@ impl SystemMonitor {
             cpu: state.cpu,
             memory: state.memory,
             disk: state.disk.clone(),
-            disk_probe_errors:
-                crate::server::workbench::retention::disk_probe_failures(),
-            watermark_paused_rooms:
-                crate::server::workbench::retention::watermark_paused_rooms(),
+            disk_probe_errors: crate::server::workbench::retention::disk_probe_failures(),
+            watermark_paused_rooms: crate::server::workbench::retention::watermark_paused_rooms(),
             interfaces: state.interfaces.clone(),
             samples: state
                 .samples

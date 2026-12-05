@@ -12,7 +12,8 @@ fn decode(text: &str) -> String {
         .to_owned()
 }
 fn punctuation_char(c: char) -> bool {
-    c.is_whitespace() || c.is_ascii_punctuation()
+    c.is_whitespace()
+        || c.is_ascii_punctuation()
         || "，。！？、；：％（）【】《》〈〉「」『』〔〕〖〗〘〙〚〛“”‘’…—·・〜～".contains(c)
 }
 fn punctuation(text: &str) -> bool {
@@ -39,21 +40,44 @@ struct Word {
 fn append_token(words: &mut Vec<Word>, text: String, start: f64, end: f64, p: f64) {
     let letters = !punctuation(&text);
     let trimmed = text.trim();
-    if trimmed.is_empty() { return; }
-    let opens = trimmed.chars().all(|c| "([{（【《〈「『〔〖〘〚“‘".contains(c));
+    if trimmed.is_empty() {
+        return;
+    }
+    let opens = trimmed
+        .chars()
+        .all(|c| "([{（【《〈「『〔〖〘〚“‘".contains(c));
     let separate = words.last().is_none_or(|previous| {
-        if punctuation(&previous.text) { return false; }
-        if !letters { return opens; }
+        if punctuation(&previous.text) {
+            return false;
+        }
+        if !letters {
+            return opens;
+        }
         text.starts_with(char::is_whitespace)
-            || trimmed.chars().find(|c| !punctuation_char(*c)).is_some_and(unspaced)
-            || previous.text.chars().rev().find(|c| !punctuation_char(*c)).is_some_and(unspaced)
+            || trimmed
+                .chars()
+                .find(|c| !punctuation_char(*c))
+                .is_some_and(unspaced)
+            || previous
+                .text
+                .chars()
+                .rev()
+                .find(|c| !punctuation_char(*c))
+                .is_some_and(unspaced)
     });
     if separate {
-        words.push(Word { text: trimmed.into(), start, end: letters.then_some(end), p: if letters { p } else { 1. } });
+        words.push(Word {
+            text: trimmed.into(),
+            start,
+            end: letters.then_some(end),
+            p: if letters { p } else { 1. },
+        });
     } else if let Some(previous) = words.last_mut() {
         previous.text.push_str(trimmed);
         if letters {
-            if previous.end.is_none() { previous.start = start; }
+            if previous.end.is_none() {
+                previous.start = start;
+            }
             previous.end = Some(end);
             previous.p = previous.p.min(p);
         }
@@ -66,9 +90,17 @@ pub fn parse(bytes: &[u8], seconds: f64) -> Result<Value, String> {
     let (doc, byte_encoded): (Value, bool) = match serde_json::from_slice(bytes) {
         Ok(doc) => (doc, false),
         Err(_) => {
-            let latin1: String = bytes.iter().copied()
-                .filter(|b| !matches!(b,0..=8|11|12|14..=31)).map(char::from).collect();
-            (serde_json::from_str(&latin1).map_err(|_| "无法读取 whisper-cli 的转写结果".to_string())?, true)
+            let latin1: String = bytes
+                .iter()
+                .copied()
+                .filter(|b| !matches!(b,0..=8|11|12|14..=31))
+                .map(char::from)
+                .collect();
+            (
+                serde_json::from_str(&latin1)
+                    .map_err(|_| "无法读取 whisper-cli 的转写结果".to_string())?,
+                true,
+            )
         }
     };
     let segments = doc["transcription"].as_array().ok_or("转写结果缺少段落")?;
@@ -78,7 +110,11 @@ pub fn parse(bytes: &[u8], seconds: f64) -> Result<Value, String> {
     let clamp = |v: f64| v.clamp(0., seconds);
     for segment in segments {
         let source_text = segment["text"].as_str().unwrap_or("");
-        let text = if byte_encoded { decode(source_text) } else { source_text.trim().to_owned() };
+        let text = if byte_encoded {
+            decode(source_text)
+        } else {
+            source_text.trim().to_owned()
+        };
         if text.is_empty() || annotation(&text) {
             continue;
         }
@@ -94,7 +130,9 @@ pub fn parse(bytes: &[u8], seconds: f64) -> Result<Value, String> {
             let Some(text) = token["text"].as_str() else {
                 continue;
             };
-            if text.is_empty() { continue; }
+            if text.is_empty() {
+                continue;
+            }
             if text.starts_with("[_")
                 && text.ends_with(']')
                 && text[2..text.len() - 1]
@@ -110,16 +148,25 @@ pub fn parse(bytes: &[u8], seconds: f64) -> Result<Value, String> {
                 continue;
             };
             let p = token["p"].as_f64().unwrap_or(1.).clamp(0., 1.);
-            if pending.is_empty() { token_start = from / 1000.; token_p = 1.; }
-            if byte_encoded { pending.extend(text.chars().map(|c| c as u8)); }
-            else { pending.extend_from_slice(text.as_bytes()); }
+            if pending.is_empty() {
+                token_start = from / 1000.;
+                token_p = 1.;
+            }
+            if byte_encoded {
+                pending.extend(text.chars().map(|c| c as u8));
+            } else {
+                pending.extend_from_slice(text.as_bytes());
+            }
             token_p = token_p.min(p);
             match std::str::from_utf8(&pending) {
                 Ok(decoded) => {
                     let mut text = decoded.to_owned();
-                    if text.trim().is_empty() { boundary = true; }
-                    else {
-                        if boundary && !text.starts_with(char::is_whitespace) { text.insert(0, ' '); }
+                    if text.trim().is_empty() {
+                        boundary = true;
+                    } else {
+                        if boundary && !text.starts_with(char::is_whitespace) {
+                            text.insert(0, ' ');
+                        }
                         boundary = text.ends_with(char::is_whitespace);
                         append_token(&mut raw, text, token_start, to / 1000., token_p);
                     }
@@ -129,7 +176,9 @@ pub fn parse(bytes: &[u8], seconds: f64) -> Result<Value, String> {
                 Err(_) => return Err("转写 token 包含无效的 UTF-8 字节".into()),
             }
         }
-        if !pending.is_empty() { return Err("转写 token 的 UTF-8 字符不完整".into()); }
+        if !pending.is_empty() {
+            return Err("转写 token 的 UTF-8 字符不完整".into());
+        }
         let mut skipping = false;
         for word in raw {
             let text = word.text.trim().to_owned();

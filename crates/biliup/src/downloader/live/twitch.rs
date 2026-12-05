@@ -921,7 +921,9 @@ mod tests {
                 netscape_cookie_file_content(token)
             );
             // 复用同一路径
-            let guard2 = write_cookie_file(token).await.expect("复用 cookie 文件失败");
+            let guard2 = write_cookie_file(token)
+                .await
+                .expect("复用 cookie 文件失败");
             assert_eq!(guard2.path(), path.as_path());
             #[cfg(unix)]
             {
@@ -941,10 +943,13 @@ mod tests {
     #[test]
     fn cookie_file_guard_deletes_on_drop_normal_path() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all().build().unwrap();
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let guard = write_cookie_file("unit-test-raii-drop")
-                .await.expect("写入失败");
+                .await
+                .expect("写入失败");
             let path = guard.path().to_path_buf();
             assert!(path.exists());
             drop(guard);
@@ -956,10 +961,13 @@ mod tests {
     #[test]
     fn cookie_file_guard_deletes_on_early_return_error_path() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all().build().unwrap();
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let guard = write_cookie_file("unit-test-raii-error")
-                .await.expect("写入失败");
+                .await
+                .expect("写入失败");
             let path = guard.path().to_path_buf();
             let simulated: std::result::Result<(), ()> = Err(());
             let _ = simulated.map_err(|_| {
@@ -973,10 +981,13 @@ mod tests {
     #[test]
     fn process_cleanup_removes_all_registered_cookie_files() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all().build().unwrap();
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let guard = write_cookie_file("unit-test-process-cleanup")
-                .await.expect("写入失败");
+                .await
+                .expect("写入失败");
             let path = guard.path().to_path_buf();
             assert!(path.exists());
             // 模拟进程清理：调用 atexit 兜底函数清理登记表中的文件
@@ -990,7 +1001,9 @@ mod tests {
     #[test]
     fn cookie_file_write_failure_leaves_no_residue() {
         let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all().build().unwrap();
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let token = "unit-test-blocked-path";
             let path = cookie_file_path(token);

@@ -13,10 +13,10 @@ use crate::server::common::room_metadata::refresh_room_cover;
 use crate::server::core::download_manager::DownloadManager;
 use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::infrastructure::context::{Worker, WorkerStatus};
+use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Extension;
 use bytes::Bytes;
 use std::sync::Arc;
 use std::time::Duration;
@@ -582,7 +582,10 @@ mod tests {
         assert!(!dir.path().join("7.png").exists());
 
         // 缓存里已有（由录制流程落盘）：照常返回，且不因地址未变而重新下载。
-        store.ensure(7, &url, "https://live.bilibili.com/1").await.unwrap();
+        store
+            .ensure(7, &url, "https://live.bilibili.com/1")
+            .await
+            .unwrap();
         *hits.lock().unwrap() = 0;
         let served = serve_avatar(&working, &store, false).await;
         assert_eq!(served.status(), StatusCode::OK);
@@ -631,9 +634,10 @@ mod tests {
         let store_dir = tempfile::tempdir().unwrap();
         let store = AvatarStore::for_test(store_dir.path(), LiveImage::Avatar);
         let db_dir = tempfile::tempdir().unwrap();
-        let pool = ConnectionManager::new_pool(db_dir.path().join("data.sqlite3").to_str().unwrap())
-            .await
-            .unwrap();
+        let pool =
+            ConnectionManager::new_pool(db_dir.path().join("data.sqlite3").to_str().unwrap())
+                .await
+                .unwrap();
         let managers = Arc::new(DownloadManager::new(1, 1, pool));
         // 检测门先关上：监控循环不抢跑，Worker 状态在断言期间稳定。
         managers.set_probe_gate(Arc::new(tokio::sync::Semaphore::new(0)));

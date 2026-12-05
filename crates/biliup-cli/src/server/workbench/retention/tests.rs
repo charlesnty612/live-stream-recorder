@@ -1173,12 +1173,8 @@ async fn orphan_parts_in_the_sync_dir_are_swept_too() {
         .unwrap()
         .set_modified(SystemTime::now() - Duration::from_secs(8 * 24 * 3600))
         .unwrap();
-    let deleted = sweep_orphan_parts_in_dirs(
-        &pool,
-        &[sync_dir],
-        Duration::from_secs(7 * 24 * 3600),
-    )
-    .await;
+    let deleted =
+        sweep_orphan_parts_in_dirs(&pool, &[sync_dir], Duration::from_secs(7 * 24 * 3600)).await;
     assert_eq!(deleted, 1);
     assert!(!orphan.exists());
 }
@@ -1225,13 +1221,16 @@ fn dirs_below_threshold_picks_only_low_dirs_and_skips_failed_probes() {
     let low = PathBuf::from("/tmp/low");
     let high = PathBuf::from("/tmp/high");
     let broken = PathBuf::from("/tmp/broken");
-    let below = dirs_below_threshold(&[low.clone(), high.clone(), broken.clone()], 500, |dir| {
-        match dir.as_os_str().to_str() {
-            Some("/tmp/low") => Ok(100),
-            Some("/tmp/high") => Ok(600),
-            _ => Err(io::Error::new(io::ErrorKind::Other, "boom")),
-        }
-    });
+    let below =
+        dirs_below_threshold(
+            &[low.clone(), high.clone(), broken.clone()],
+            500,
+            |dir| match dir.as_os_str().to_str() {
+                Some("/tmp/low") => Ok(100),
+                Some("/tmp/high") => Ok(600),
+                _ => Err(io::Error::new(io::ErrorKind::Other, "boom")),
+            },
+        );
     assert_eq!(below, vec![(low, 100)]);
     assert!(
         disk_probe_failures()

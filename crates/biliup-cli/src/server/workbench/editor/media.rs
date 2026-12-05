@@ -21,7 +21,9 @@ static PICTURES: LazyLock<Mutex<BTreeMap<String, Weak<PictureLock>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
 fn picture_lock(key: &str) -> Arc<PictureLock> {
-    let mut entries = PICTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut entries = PICTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     entries.retain(|_, entry| entry.strong_count() > 0);
     if let Some(lock) = entries.get(key).and_then(Weak::upgrade) {
         return lock;
@@ -60,9 +62,14 @@ pub async fn source_path(pool: &ConnectionPool, source: &MediaSource) -> Result<
 }
 /// Resolve only a version that this project actually saved, so undo can preview before its
 /// optimistic save finishes. A path is a registry key, never a server filesystem path.
-pub async fn version(pool:&ConnectionPool,project:i64,media:&str,version:Option<&str>)->Result<(PathBuf,MediaSource),Error>{
-    let (_,source)=registered(pool,project,media,version).await?;
-    Ok((source_path(pool,&source).await?,source))
+pub async fn version(
+    pool: &ConnectionPool,
+    project: i64,
+    media: &str,
+    version: Option<&str>,
+) -> Result<(PathBuf, MediaSource), Error> {
+    let (_, source) = registered(pool, project, media, version).await?;
+    Ok((source_path(pool, &source).await?, source))
 }
 
 /// The timeline media entry and source must come from the same saved file version. Ordinary
@@ -78,7 +85,10 @@ pub async fn registered(
     }
     let mut document = super::get(pool, project).await?.document;
     if let Some(version) = version {
-        let current = document.project["media"].as_array().into_iter().flatten()
+        let current = document.project["media"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .any(|entry| entry["id"] == media && entry["path"] == version);
         if !current {
             let raw: Option<String> = sqlx::query_scalar("SELECT document_json FROM editor_revisions WHERE project_id=? AND EXISTS(SELECT 1 FROM json_each(json_extract(document_json,'$.project.media')) m WHERE json_extract(m.value,'$.id')=? AND json_extract(m.value,'$.path')=?) ORDER BY revision DESC LIMIT 1")
@@ -86,9 +96,13 @@ pub async fn registered(
             document = serde_json::from_str(&raw.ok_or(Error::NotFound)?)?;
         }
     }
-    let entry = document.project["media"].as_array().into_iter().flatten()
+    let entry = document.project["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .find(|entry| entry["id"] == media && version.is_none_or(|path| entry["path"] == path))
-        .cloned().ok_or(Error::NotFound)?;
+        .cloned()
+        .ok_or(Error::NotFound)?;
     let source = document.sources.remove(media).ok_or(Error::NotFound)?;
     Ok((entry, source))
 }
@@ -189,8 +203,11 @@ pub async fn picture(
     source: &MediaSource,
     strip: bool,
 ) -> Result<(PathBuf, Value), String> {
-    if path.extension().is_some_and(|e|e=="svg") {
-        return Ok((path.to_path_buf(),json!({"version":1,"count":1,"interval":1,"seconds":1,"cols":1,"rows":1,"tileWidth":160,"tileHeight":90})));
+    if path.extension().is_some_and(|e| e == "svg") {
+        return Ok((
+            path.to_path_buf(),
+            json!({"version":1,"count":1,"interval":1,"seconds":1,"cols":1,"rows":1,"tileWidth":160,"tileHeight":90}),
+        ));
     }
     let seconds = source.duration_ms().unwrap_or(1000) as f64 / 1000.;
     let count = if strip && source.duration_ms().is_some() {

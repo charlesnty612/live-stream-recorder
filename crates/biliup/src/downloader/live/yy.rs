@@ -147,7 +147,7 @@ impl YYLive {
         // =========================================================================
         if raw_stream_url.contains("audio-only=1") || raw_stream_url.contains("video-only=1") {
             tracing::warn!(
-                url = %raw_stream_url, 
+                url = %raw_stream_url,
                 "YY 平台返回了纯音频或纯视频流，主动阻断下载，视为未开播"
             );
             // 直接返回未开播，biliup 会停止拉流，等待下一次轮询，不会产生任何废文件！

@@ -14,9 +14,23 @@ fn payload(ctx: &Context, caught_error: Option<&str>) -> AppResult<Value> {
         // BUG-30：显式白名单，禁止把 user_cookie / credits / extra_fields 等凭据字段
         // 平铺进 webhook 请求体（这些字段会泄露账号 Cookie 与凭据）。
         const SAFE_TEMPLATE_FIELDS: &[&str] = &[
-            "title", "tid", "tid_v2", "copyright", "copyright_source", "cover_path",
-            "description", "dynamic", "dtime", "dolby", "hires", "charging_pay",
-            "no_reprint", "is_only_self", "tags", "up_selection_reply", "up_close_reply",
+            "title",
+            "tid",
+            "tid_v2",
+            "copyright",
+            "copyright_source",
+            "cover_path",
+            "description",
+            "dynamic",
+            "dtime",
+            "dolby",
+            "hires",
+            "charging_pay",
+            "no_reprint",
+            "is_only_self",
+            "tags",
+            "up_selection_reply",
+            "up_close_reply",
             "up_close_danmu",
         ];
         fields.extend(
@@ -39,16 +53,12 @@ fn payload(ctx: &Context, caught_error: Option<&str>) -> AppResult<Value> {
     }
     let room = serde_json::to_value(ctx.live_streamer()).change_context(AppError::Unknown)?;
     // BUG-30：录制侧同样只发录制展示字段，排除 override_cfg / hook 列表 / opt_args。
-    const SAFE_ROOM_FIELDS: &[&str] = &[
-        "url", "remark", "filename_prefix", "format", "time_range",
-    ];
+    const SAFE_ROOM_FIELDS: &[&str] = &["url", "remark", "filename_prefix", "format", "time_range"];
     fields.extend(
         room.as_object()
             .unwrap()
             .iter()
-            .filter(|(key, value)| {
-                SAFE_ROOM_FIELDS.contains(&key.as_str()) && !value.is_null()
-            })
+            .filter(|(key, value)| SAFE_ROOM_FIELDS.contains(&key.as_str()) && !value.is_null())
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     // Python keyed streamers by remark, not the broadcaster's platform nickname.
@@ -356,7 +366,13 @@ mod tests {
         let ctx = context("http://127.0.0.1:1/hook").await;
         let body = payload(&ctx, None).unwrap();
         let info = &body["stream_info"];
-        for secret in ["user_cookie", "credits", "extra_fields", "override", "uploader"] {
+        for secret in [
+            "user_cookie",
+            "credits",
+            "extra_fields",
+            "override",
+            "uploader",
+        ] {
             assert!(
                 info.get(secret).is_none(),
                 "敏感字段 {secret} 不得出现在 webhook payload"

@@ -70,7 +70,11 @@ pub async fn apply_config(
         .and_then(AutoClipConfig::normalized)
     {
         Some(submitted) => {
-            let stored = config.read().unwrap_or_else(|e| e.into_inner()).auto_clip.clone();
+            let stored = config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .auto_clip
+                .clone();
             Some(
                 restore_masked_keys(stored.as_ref(), submitted)
                     .map_err(ApplyConfigError::Invalid)?,

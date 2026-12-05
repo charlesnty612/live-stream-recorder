@@ -295,7 +295,9 @@ impl Worker {
             .probe_fault
             .write()
             .unwrap_or_else(|error| error.into_inner()) = None;
-        self.probe_failures.swap(0, std::sync::atomic::Ordering::Relaxed) > 0
+        self.probe_failures
+            .swap(0, std::sync::atomic::Ordering::Relaxed)
+            > 0
     }
 
     /// 连续探测失败次数；0 表示上一轮探测成功或还没探测过。
