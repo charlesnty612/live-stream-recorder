@@ -71,13 +71,9 @@ async fn serves_on_prebound_listener_until_host_shutdown() {
         unauthorized.starts_with("HTTP/1.1 401"),
         "expected 401 without desktop token, got {unauthorized}"
     );
-    let authorized = get_status_line(
-        port,
-        "/v1/system-stats",
-        Some("test-desktop-token"),
-    )
-    .await
-    .expect("system-stats with the token should get an HTTP response");
+    let authorized = get_status_line(port, "/v1/system-stats", Some("test-desktop-token"))
+        .await
+        .expect("system-stats with the token should get an HTTP response");
     assert!(
         !authorized.starts_with("HTTP/1.1 401"),
         "desktop token should pass the middleware, got {authorized}"

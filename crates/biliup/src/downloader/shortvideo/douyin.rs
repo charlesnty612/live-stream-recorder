@@ -137,7 +137,9 @@ impl DouyinShortVideo {
                 .text()
                 .await
                 .map_err(|err| format!("读取抖音详情失败: {err}"))?;
-            if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
+            if status == reqwest::StatusCode::FORBIDDEN
+                || status == reqwest::StatusCode::UNAUTHORIZED
+            {
                 if attempt == 0 {
                     // 签名/Cookie 可能过期，清空会话重新引导再试一次。
                     let cookie_override = self.session.lock().await.cookie_override.clone();
@@ -250,7 +252,10 @@ fn cookie_header(session: &Session) -> String {
         }
     }
     if let Some(csrf) = &session.csrf {
-        if !parts.iter().any(|part| part.contains("passport_csrf_token=")) {
+        if !parts
+            .iter()
+            .any(|part| part.contains("passport_csrf_token="))
+        {
             parts.push(format!("passport_csrf_token={csrf}"));
         }
     }
@@ -299,7 +304,18 @@ pub fn extract_url(input: &str) -> Option<String> {
         let trimmed = raw.trim_matches(|c: char| {
             matches!(
                 c,
-                '，' | '。' | '；' | '、' | '）' | ')' | '」' | '』' | '】' | '“' | '”' | '"' | '\''
+                '，' | '。'
+                    | '；'
+                    | '、'
+                    | '）'
+                    | ')'
+                    | '」'
+                    | '』'
+                    | '】'
+                    | '“'
+                    | '”'
+                    | '"'
+                    | '\''
             )
         });
         if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
@@ -326,10 +342,7 @@ pub fn extract_url(input: &str) -> Option<String> {
 
 pub async fn resolve_aweme_id(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let parsed = Url::parse(url).map_err(|_| "链接格式不正确".to_string())?;
-    let host = parsed
-        .host_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     let mut final_url = url.to_string();
     // BUG-05：只有抖音官方短链域名才跟随跳转，v.attacker.com 不再发请求。
     if is_douyin_short_host(&host) {
@@ -403,10 +416,7 @@ fn parse_detail(aweme_id: &str, detail: &Value) -> Result<ParsedDetail, String> 
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let video = detail.get("video").cloned().unwrap_or(Value::Null);
-    let duration_ms = video
-        .get("duration")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+    let duration_ms = video.get("duration").and_then(Value::as_i64).unwrap_or(0);
     let cover = video
         .pointer("/cover/url_list/0")
         .and_then(Value::as_str)
@@ -426,7 +436,10 @@ fn parse_detail(aweme_id: &str, detail: &Value) -> Result<ParsedDetail, String> 
         return Err("作品没有可用的视频地址（可能是付费/受限内容）".to_string());
     }
     let cover = if cover.is_empty() {
-        images.first().map(|image| image.url.clone()).unwrap_or_default()
+        images
+            .first()
+            .map(|image| image.url.clone())
+            .unwrap_or_default()
     } else {
         cover
     };
@@ -516,7 +529,10 @@ fn parse_qualities(video: &Value) -> (Vec<QualityChoice>, Option<String>) {
     let mut choices: Vec<QualityChoice> = Vec::new();
     if let Some(items) = video.get("bit_rate").and_then(Value::as_array) {
         for item in items {
-            let Some(url) = item.pointer("/play_addr/url_list/0").and_then(Value::as_str) else {
+            let Some(url) = item
+                .pointer("/play_addr/url_list/0")
+                .and_then(Value::as_str)
+            else {
                 continue;
             };
             let gear = item
@@ -613,7 +629,10 @@ mod tests {
     #[test]
     fn extracts_douyin_url_from_share_text() {
         let text = "7.43 复制打开抖音，看看【作者的作品】 https://v.douyin.com/abcDEF/ 复制此链接";
-        assert_eq!(extract_url(text).as_deref(), Some("https://v.douyin.com/abcDEF/"));
+        assert_eq!(
+            extract_url(text).as_deref(),
+            Some("https://v.douyin.com/abcDEF/")
+        );
     }
 
     #[test]
@@ -652,10 +671,14 @@ mod tests {
             Some("6961737553342991651")
         );
         assert_eq!(
-            aweme_id_from_url("https://www.douyin.com/user/x?modal_id=6961737553342991651").as_deref(),
+            aweme_id_from_url("https://www.douyin.com/user/x?modal_id=6961737553342991651")
+                .as_deref(),
             Some("6961737553342991651")
         );
-        assert_eq!(aweme_id_from_url("https://www.douyin.com/user/MS4wLjAB"), None);
+        assert_eq!(
+            aweme_id_from_url("https://www.douyin.com/user/MS4wLjAB"),
+            None
+        );
     }
 
     #[test]
@@ -693,7 +716,10 @@ mod tests {
         let parsed = parse_detail("1234567890", &detail).unwrap();
         assert_eq!(parsed.view.kind, MediaKind::Images);
         assert_eq!(parsed.images.len(), 2);
-        assert_eq!(parsed.audio.unwrap().url, "https://sf3.douyinstatic.com/m.mp3");
+        assert_eq!(
+            parsed.audio.unwrap().url,
+            "https://sf3.douyinstatic.com/m.mp3"
+        );
         assert!(parsed.view.has_audio);
     }
 
@@ -717,6 +743,11 @@ mod tests {
                 .map(|quality| quality.view.label.clone())
                 .collect::<Vec<_>>()
         );
-        assert!(detail.qualities.iter().any(|quality| quality.url.starts_with("https://")));
+        assert!(
+            detail
+                .qualities
+                .iter()
+                .any(|quality| quality.url.starts_with("https://"))
+        );
     }
 }

@@ -105,9 +105,7 @@ static FETCH_SLOTS: LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
 ///
 /// 返回解析结果，调用方可据此 `resolve_to_addrs` 固定地址，避免「校验时解析一次、
 /// 请求时又解析一次」被 DNS rebinding 打穿。
-async fn resolve_public_image(
-    url: &url::Url,
-) -> Result<Vec<std::net::SocketAddr>, String> {
+async fn resolve_public_image(url: &url::Url) -> Result<Vec<std::net::SocketAddr>, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("图片地址必须是 http(s)".to_string());
     }
@@ -162,7 +160,9 @@ pub struct ImageFetchPolicy {
 impl ImageFetchPolicy {
     /// 生产策略：只允许公网地址。
     pub fn public_only() -> Self {
-        Self { require_public: true }
+        Self {
+            require_public: true,
+        }
     }
 
     /// 测试策略：允许回环（仅供本地测试服务器）。
@@ -522,8 +522,7 @@ impl AvatarStore {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| format!("{}抓取繁忙，稍后重试", self.kind.label()))?;
-            let image =
-                fetch_image(&self.policy, &upstream_url(url, self.kind), referer).await;
+            let image = fetch_image(&self.policy, &upstream_url(url, self.kind), referer).await;
             drop(permit);
             image?
         };
@@ -986,7 +985,10 @@ mod tests {
         }
         // 裸域名解析到回环：localhost 必然解析到 127.0.0.1 / ::1。
         let url = url::Url::parse("http://localhost/a.jpg").unwrap();
-        assert!(policy.resolve(&url).await.is_err(), "解析到内网的域名必须被拒绝");
+        assert!(
+            policy.resolve(&url).await.is_err(),
+            "解析到内网的域名必须被拒绝"
+        );
     }
 
     /// 重定向到内网：生产策略在第二跳前就拒绝，只记首跳、不落盘。
@@ -1016,14 +1018,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = AvatarStore::for_test(dir.path(), LiveImage::Avatar);
         let err = store
-            .ensure(9, &format!("http://{addr}/redirect"), "https://live.bilibili.com/1")
+            .ensure(
+                9,
+                &format!("http://{addr}/redirect"),
+                "https://live.bilibili.com/1",
+            )
             .await
             .unwrap_err();
         assert!(
             err.contains("内网") || err.contains("公网") || err.contains("地址"),
             "{err}"
         );
-        assert_eq!(*hits.lock().unwrap(), 1, "第二跳内网地址必须被拦下，不能发出请求");
+        assert_eq!(
+            *hits.lock().unwrap(),
+            1,
+            "第二跳内网地址必须被拦下，不能发出请求"
+        );
         assert!(store.load(9).await.is_none(), "失败不能落盘");
         assert!(!dir.path().join("9.jpg").exists());
         assert!(!dir.path().join("9.json").exists());

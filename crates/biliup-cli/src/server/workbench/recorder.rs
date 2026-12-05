@@ -392,7 +392,9 @@ impl Writer {
         // 但媒体确有内容（last_end_ms > 0）：只用墙钟会让场次 dur_ms = 0，
         // 录像库把整场显示成 0 秒。取两者较大值兼容正常录制（墙钟更长）与短录制。
         let wall_end = self.last_close_at.unwrap_or(now);
-        let media_end = self.started_at.map(|start| start.saturating_add(self.last_end_ms));
+        let media_end = self
+            .started_at
+            .map(|start| start.saturating_add(self.last_end_ms));
         let ended_at = media_end.map_or(wall_end, |media| media.max(wall_end));
         store::close_session(&self.pool, self.target.session_id, ended_at).await
     }

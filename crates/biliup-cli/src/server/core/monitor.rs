@@ -446,7 +446,8 @@ impl Monitor {
                         if let Err(error) = persist_pause(&self.pool, room.id(), true).await {
                             error!(url, %error, "视频号一次性流过期后保存暂停状态失败");
                         }
-                        room.change_status(Stage::Download, WorkerStatus::Pause).await;
+                        room.change_status(Stage::Download, WorkerStatus::Pause)
+                            .await;
                         self.wake_worker(&room).await;
                         room.set_rejection(Some(recording_policy::Rejection::StreamExpired));
                         info!(url, "视频号一次性流已过期，已自动暂停监控");
@@ -468,7 +469,8 @@ impl Monitor {
                 // 以前这里只写一行 error! 日志就用检测间隔原速重试，界面上还把这个房间
                 // 显示成「未开播」（放回队列会置 Idle），用户看不出「是平台不让我们查」。
                 let fault = ProbeFault::classify(platform_name, &e.to_string());
-                let failures = room.note_probe_failure(fault.clone(), workbench::recorder::now_ms());
+                let failures =
+                    room.note_probe_failure(fault.clone(), workbench::recorder::now_ms());
                 self.wake_worker(&room).await;
                 let wait = live_capability::probe_wait(interval, failures);
                 match fault.kind {
@@ -565,7 +567,11 @@ impl Monitor {
             Err(_) => {
                 // 批量请求挂死时同样回退逐间检测（逐间检测自己也有超时兜底），
                 // 不能让整个平台的监控循环停在这里。
-                warn!(platform = platform_name, "批量检测超时（{} 秒），回退逐间检测", PLUGIN_CHECK_TIMEOUT.as_secs());
+                warn!(
+                    platform = platform_name,
+                    "批量检测超时（{} 秒），回退逐间检测",
+                    PLUGIN_CHECK_TIMEOUT.as_secs()
+                );
                 BatchVerdict::Fallback
             }
         }
@@ -1134,8 +1140,16 @@ impl RoomsActor {
         // 同 id 的房间只留一份：重复添加会让同一房间在队列里出现两次，
         // 两次并发检测、两次开播，`platform_urls` 也会返回重复 URL。
         // 已存在就直接返回已绑定的插件，不重复入队。
-        if self.all_workers.iter().any(|existing| existing.id() == worker.id()) {
-            warn!(id = worker.id(), url = worker.live_streamer.url, "房间已存在，拒绝重复添加");
+        if self
+            .all_workers
+            .iter()
+            .any(|existing| existing.id() == worker.id())
+        {
+            warn!(
+                id = worker.id(),
+                url = worker.live_streamer.url,
+                "房间已存在，拒绝重复添加"
+            );
             return self
                 .bindings
                 .get(&worker.id())
@@ -1393,7 +1407,9 @@ fn reuse_vec_arc<'a, T: 'a, U: Iterator<Item = &'a Arc<T>>>(v: &mut U) -> Vec<Ar
 
 #[cfg(test)]
 mod tests {
-    use super::{AddRoomError, BatchVerdict, DownloadTask, Monitor, RoomsActor, supervise_recording};
+    use super::{
+        AddRoomError, BatchVerdict, DownloadTask, Monitor, RoomsActor, supervise_recording,
+    };
     use crate::server::config::Config;
     use crate::server::core::downloader::DownloaderRuntime;
     use crate::server::core::downloader::mesio::Mesio;
@@ -1508,10 +1524,7 @@ mod tests {
     }
 
     impl FlakyPlatform {
-        fn new(
-            name: &'static str,
-            error: Option<&str>,
-        ) -> (Self, mpsc::UnboundedReceiver<String>) {
+        fn new(name: &'static str, error: Option<&str>) -> (Self, mpsc::UnboundedReceiver<String>) {
             let (probed, rx) = mpsc::unbounded_channel();
             (
                 Self {
@@ -2280,9 +2293,7 @@ mod tests {
         let mut actor = rooms_actor();
         let room = worker(1, "https://a.example/1");
         let plugin = actor.add(room.clone()).expect("首次添加应返回插件");
-        let again = actor
-            .add(room.clone())
-            .expect("重复添加应返回已绑定的插件");
+        let again = actor.add(room.clone()).expect("重复添加应返回已绑定的插件");
         assert!(Arc::ptr_eq(&plugin, &again));
         assert_eq!(actor.get_all().len(), 1);
         assert_eq!(
@@ -2303,11 +2314,7 @@ mod tests {
             .await
             .unwrap();
         let (up_tx, _up_rx) = async_channel::bounded(16);
-        let monitor = Arc::new(Monitor::new(
-            up_tx,
-            Arc::new(Slots::new(1)),
-            pool,
-        ));
+        let monitor = Arc::new(Monitor::new(up_tx, Arc::new(Slots::new(1)), pool));
         let (probed, _) = mpsc::unbounded_channel();
         monitor
             .add_plugin(Arc::new(OfflinePlatform {
@@ -2408,11 +2415,7 @@ mod tests {
             .await
             .unwrap();
         let (up_tx, _up_rx) = async_channel::bounded(16);
-        let monitor = Arc::new(Monitor::new(
-            up_tx,
-            Arc::new(Slots::new(1)),
-            pool,
-        ));
+        let monitor = Arc::new(Monitor::new(up_tx, Arc::new(Slots::new(1)), pool));
         let plugin: Arc<dyn LivePlugin + Send + Sync> = Arc::new(StuckBatchPlatform);
         monitor.add_plugin(plugin.clone()).await;
         let room = worker(1, "https://stuck-batch.example/1");
@@ -2421,7 +2424,11 @@ mod tests {
         let verdict = tokio::spawn({
             let monitor = monitor.clone();
             let plugin = plugin.clone();
-            async move { monitor.batch_verdict("stuck-batch", &plugin, &room, 30).await }
+            async move {
+                monitor
+                    .batch_verdict("stuck-batch", &plugin, &room, 30)
+                    .await
+            }
         });
         tokio::time::advance(Duration::from_secs(61)).await;
         assert!(
@@ -2512,7 +2519,10 @@ mod tests {
         assert_eq!(fault.kind, ProbeFaultKind::CapabilityUnavailable);
         assert!(fault.message.contains("抖音直播"), "{}", fault.message);
         assert!(
-            fault.hint.as_deref().is_some_and(|hint| hint.contains("B 站")),
+            fault
+                .hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("B 站")),
             "能力不可用必须给出可执行建议：{:?}",
             fault.hint
         );
@@ -2538,7 +2548,10 @@ mod tests {
         let (monitor, room, plugin, _dir) = flaky_monitor("Bilibili", Some("网络不可达")).await;
         drive_until_failures(&monitor, &room, "Bilibili", &plugin, 3).await;
         assert!(room.probe_failures() >= 3, "失败应被累计");
-        assert!(backoff_multiplier(room.probe_failures()) > 1, "退避应已生效");
+        assert!(
+            backoff_multiplier(room.probe_failures()) > 1,
+            "退避应已生效"
+        );
 
         // 切到「探测成功但未开播」：这是权威的未开播结论，必须清掉失败状态。
         *plugin.error.write().unwrap() = None;

@@ -770,10 +770,7 @@ mod tests {
 
     #[test]
     fn build_file_args_inserts_end_of_options_before_url() {
-        let downloader = StreamlinkDownloader::new(
-            "-evil-flag".to_string(),
-            Platform::Generic,
-        );
+        let downloader = StreamlinkDownloader::new("-evil-flag".to_string(), Platform::Generic);
         let args = downloader
             .build_file_args(&download_config("-evil-flag"), "/tmp/out.flv.part")
             .unwrap();

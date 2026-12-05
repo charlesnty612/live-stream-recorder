@@ -118,7 +118,6 @@ pub struct FleetOptions {
     pub disabled: bool,
 }
 
-
 /// `/v1/me` 里的能力标记，前端据此显示任务平台中的节点管理与托管提示
 #[derive(Debug, Clone, Default)]
 pub struct FleetCapability {

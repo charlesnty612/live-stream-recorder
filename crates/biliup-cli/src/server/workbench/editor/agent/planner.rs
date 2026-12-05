@@ -51,8 +51,12 @@ pub async fn edit_with_sources(
     let shaders = editor::shaders::definitions(pool, project).await?;
     let mut arguments = json!({"ops":ops,"summary":summary,"turnId":turn,"shaders":shaders});
     if let Some(incoming) = sources.as_object() {
-        let mut durations: serde_json::Map<String,Value> = saved.document.sources.iter()
-            .map(|(id,source)|(id.clone(),json!(source.duration_ms()))).collect();
+        let mut durations: serde_json::Map<String, Value> = saved
+            .document
+            .sources
+            .iter()
+            .map(|(id, source)| (id.clone(), json!(source.duration_ms())))
+            .collect();
         for (id, source) in incoming {
             durations.insert(id.clone(), source["durationMs"].clone());
         }

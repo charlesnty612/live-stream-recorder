@@ -510,7 +510,10 @@ mod ssrf_tests {
                 }),
                 "{raw}"
             );
-            assert!(addresses.iter().all(|address| address.port() == port), "{raw}");
+            assert!(
+                addresses.iter().all(|address| address.port() == port),
+                "{raw}"
+            );
         }
     }
 

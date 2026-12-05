@@ -828,7 +828,11 @@ mod tests {
         for ip in ["127.0.0.1", "10.0.0.1", "8.8.8.8", "::1"] {
             assert!(!is_metadata_ip(ip.parse().unwrap()), "{ip}");
         }
-        for host in ["metadata.google.internal", "METADATA.GOOG.", "instance-data"] {
+        for host in [
+            "metadata.google.internal",
+            "METADATA.GOOG.",
+            "instance-data",
+        ] {
             assert!(is_metadata_host(host), "{host}");
         }
         assert!(!is_metadata_host("api.example.com"));
@@ -836,9 +840,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_metadata_endpoint_is_rejected_before_connecting() {
-        let endpoint = Endpoint::new("http://169.254.169.254/v1", "m")
-            .with_key(Some(KEY.into()));
-        let error = ModelClient::new(quick()).chat(&endpoint, &ask()).await.unwrap_err();
+        let endpoint = Endpoint::new("http://169.254.169.254/v1", "m").with_key(Some(KEY.into()));
+        let error = ModelClient::new(quick())
+            .chat(&endpoint, &ask())
+            .await
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadRequest, "{error}");
         assert!(error.message.contains("元数据"), "{error}");
         assert!(!error.to_string().contains(KEY));
@@ -870,7 +876,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
         let endpoint = Endpoint::new(format!("http://{addr}/v1"), "m").with_key(Some(KEY.into()));
-        let error = ModelClient::new(quick()).chat(&endpoint, &ask()).await.unwrap_err();
+        let error = ModelClient::new(quick())
+            .chat(&endpoint, &ask())
+            .await
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadRequest, "{error}");
         assert_eq!(hits.load(Ordering::SeqCst), 1, "302 不能被跟随");
         server.abort();
@@ -890,7 +899,10 @@ mod tests {
             backoff: vec![],
             ..quick()
         };
-        let error = ModelClient::new(options).chat(&endpoint, &ask()).await.unwrap_err();
+        let error = ModelClient::new(options)
+            .chat(&endpoint, &ask())
+            .await
+            .unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadResponse, "{error}");
         assert!(error.message.contains("8 MiB"), "{error}");
         server.abort();

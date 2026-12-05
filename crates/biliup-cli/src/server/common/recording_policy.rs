@@ -55,9 +55,7 @@ impl fmt::Display for Rejection {
             Rejection::ExcludedKeyword(keyword) => {
                 write!(f, "房间标题命中排除关键词 {keyword:?}")
             }
-            Rejection::StreamExpired => {
-                f.write_str("视频号直播流已结束或链接已过期，需重新捕获")
-            }
+            Rejection::StreamExpired => f.write_str("视频号直播流已结束或链接已过期，需重新捕获"),
         }
     }
 }

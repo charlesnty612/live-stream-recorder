@@ -78,8 +78,8 @@ pub async fn get_streamers_endpoint(
 
 /// 平台能力声明：界面在新增直播间前先说明「这个平台能不能匿名检测/录制」，
 /// 受限平台直接给出可执行提示，而不是让用户先添加、再看到一个「查询失败」。
-pub async fn get_streamer_capabilities_endpoint(
-) -> Json<Vec<crate::server::core::live_capability::PlatformCapabilityView>> {
+pub async fn get_streamer_capabilities_endpoint()
+-> Json<Vec<crate::server::core::live_capability::PlatformCapabilityView>> {
     Json(crate::server::core::live_capability::declared_platforms())
 }
 
@@ -128,10 +128,12 @@ pub(super) async fn streamer_responses(
         // 自己去猜，是因为覆写可能只改了一个字段，前端拿不到「合并后」的结果。
         let check_interval_secs = match option {
             Some(worker) => worker.get_config().event_loop_interval,
-            None => config
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .event_loop_interval,
+            None => {
+                config
+                    .read()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .event_loop_interval
+            }
         };
         // 查询失败：有失败计数就带上用户可见原因与退避窗口。成功一次即消失。
         let probe = option.and_then(|worker| {
@@ -692,13 +694,12 @@ pub async fn delete_template_endpoint(
             .await
             .change_context(AppError::Unknown)
             .map_err(report_to_response)?;
-    let clips_in_use: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE template_id = ?")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .change_context(AppError::Unknown)
-            .map_err(report_to_response)?;
+    let clips_in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE template_id = ?")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .change_context(AppError::Unknown)
+        .map_err(report_to_response)?;
     if in_use > 0 || clips_in_use > 0 {
         return Err((
             StatusCode::CONFLICT,
@@ -1149,7 +1150,10 @@ mod streamer_hook_tests {
         )
         .await
         .unwrap();
-        assert_eq!(deleted.opt_args, None, "Operator 删除回包不得含 ffmpeg 参数");
+        assert_eq!(
+            deleted.opt_args, None,
+            "Operator 删除回包不得含 ffmpeg 参数"
+        );
         assert!(deleted.preprocessor.is_none());
         assert!(deleted.segment_processor.is_none());
         assert!(deleted.override_cfg.is_none());

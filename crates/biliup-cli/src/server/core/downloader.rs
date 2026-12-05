@@ -347,7 +347,10 @@ impl RustDanmakuClient {
 #[async_trait]
 impl DanmakuClient for RustDanmakuClient {
     async fn download(&self) -> AppResult<()> {
-        let mut handle = self.handle.lock().unwrap_or_else(|error| error.into_inner());
+        let mut handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if handle.is_some() {
             return Ok(());
         }
@@ -359,7 +362,11 @@ impl DanmakuClient for RustDanmakuClient {
     }
 
     async fn stop(&self) -> AppResult<()> {
-        let handle = self.handle.lock().unwrap_or_else(|error| error.into_inner()).take();
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
         if let Some(handle) = handle {
             handle
                 .stop()

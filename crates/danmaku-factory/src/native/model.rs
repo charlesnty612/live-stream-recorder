@@ -241,8 +241,8 @@ pub(crate) fn normalize_and_sort(pool: &mut [Danmaku], options: &ConvertOptions)
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::layout::Emission;
+    use super::*;
 
     #[test]
     fn sort_is_complete_stable_and_uses_milliseconds() {
@@ -294,7 +294,10 @@ mod tests {
         assert!(item.try_normalized_mut().is_ok());
 
         // 模拟非法调用序：把 phase 换成非归一化阶段。
-        item.phase = Phase::Metadata { kind: 8, start_ms: 0 };
+        item.phase = Phase::Metadata {
+            kind: 8,
+            start_ms: 0,
+        };
         let error = item
             .try_normalized()
             .expect_err("排版后再次归一化必须返回结构化错误");
@@ -332,7 +335,10 @@ mod tests {
             Danmaku::new(1, 10, 1, 25, 0xffffff),
         ];
         // 第二条模拟“已排版”的记录
-        pool[1].phase = Phase::Metadata { kind: 8, start_ms: 0 };
+        pool[1].phase = Phase::Metadata {
+            kind: 8,
+            start_ms: 0,
+        };
         normalize_and_sort(&mut pool, &ConvertOptions::default());
         // 过程没有 panic，且合法记录仍被处理
         assert_eq!(pool[0].normalized().file_font_size, 25);

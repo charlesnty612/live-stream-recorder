@@ -380,8 +380,14 @@ fn sanitize_ffmpeg_headers(headers: &std::collections::HashMap<String, String>) 
     headers
         .iter()
         .filter_map(|(k, v)| {
-            let k: String = k.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
-            let v: String = v.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            let k: String = k
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
+            let v: String = v
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
             if k.is_empty() {
                 None
             } else {
@@ -460,10 +466,9 @@ async fn install_child_and_drain_stderr(
     process_handle: &RwLock<Option<tokio::process::Child>>,
     bytes_written: ByteCounter,
 ) -> AppResult<tokio::task::JoinHandle<()>> {
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or(AppError::Custom("failed to capture stderr pipe".to_string()))?;
+    let stderr = child.stderr.take().ok_or(AppError::Custom(
+        "failed to capture stderr pipe".to_string(),
+    ))?;
 
     // 保存进程句柄：必须早于 stdout 读取，`stop()` 才能拿到它
     {
@@ -547,9 +552,7 @@ mod tests {
     #[tokio::test]
     async fn stop_is_idempotent_on_already_exited_child() {
         let downloader = external();
-        let mut cmd = tokio::process::Command::new(
-            if cfg!(windows) { "cmd" } else { "sh" },
-        );
+        let mut cmd = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sh" });
         if cfg!(windows) {
             cmd.args(["/C", "exit /b 0"]);
         } else {
@@ -562,7 +565,10 @@ mod tests {
         *downloader.process_handle.write().await = Some(child);
         // 确保子进程已自然退出（不经过 wait_and_join_stderr，句柄仍留在 process_handle）。
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        downloader.stop().await.expect("对已退出进程 stop 应幂等返回 Ok");
+        downloader
+            .stop()
+            .await
+            .expect("对已退出进程 stop 应幂等返回 Ok");
     }
 
     /// BUG-06：wait_and_join_stderr 若持写锁跨越 child.wait()，stop() 会永久死锁。

@@ -233,8 +233,8 @@ pub async fn step(
     }
     if matches!(action, Action::Jump) {
         let mut tx = pool.begin().await?;
-        let unchanged = resolve(&mut tx, project, revision).await?
-            == resolve(&mut tx, project, target).await?;
+        let unchanged =
+            resolve(&mut tx, project, revision).await? == resolve(&mut tx, project, target).await?;
         tx.commit().await?;
         if unchanged {
             return Ok(saved);

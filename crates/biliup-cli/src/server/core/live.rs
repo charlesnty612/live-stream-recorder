@@ -421,7 +421,12 @@ mod tests {
     fn unconfigured_rooms_default_to_mesio() {
         let runtime = downloader_runtime(None, &stream(DownloaderHint::StreamGears), None, None);
         assert!(matches!(runtime, DownloaderRuntime::Mesio(_)));
-        let runtime = downloader_runtime(None, &stream(DownloaderHint::StreamGears), Some("flv"), None);
+        let runtime = downloader_runtime(
+            None,
+            &stream(DownloaderHint::StreamGears),
+            Some("flv"),
+            None,
+        );
         assert!(matches!(runtime, DownloaderRuntime::Mesio(_)));
     }
 
@@ -438,7 +443,12 @@ mod tests {
 
     #[test]
     fn automatic_mp4_uses_ffmpeg_but_explicit_downloaders_keep_native_containers() {
-        let runtime = downloader_runtime(None, &stream(DownloaderHint::StreamGears), Some("mp4"), None);
+        let runtime = downloader_runtime(
+            None,
+            &stream(DownloaderHint::StreamGears),
+            Some("mp4"),
+            None,
+        );
         assert!(matches!(runtime, DownloaderRuntime::Ffmpeg(_)));
         let runtime = downloader_runtime(
             Some(DownloaderType::StreamGears),
@@ -466,7 +476,8 @@ mod tests {
 
     #[test]
     fn plugin_hints_for_external_tools_are_unchanged() {
-        let runtime = downloader_runtime(None, &stream(DownloaderHint::Streamlink), Some("mp4"), None);
+        let runtime =
+            downloader_runtime(None, &stream(DownloaderHint::Streamlink), Some("mp4"), None);
         assert!(matches!(runtime, DownloaderRuntime::StreamLink(_)));
         let runtime = downloader_runtime(None, &stream(DownloaderHint::Ffmpeg), None, None);
         assert!(matches!(runtime, DownloaderRuntime::Ffmpeg(_)));
@@ -520,9 +531,8 @@ mod tests {
                 auth_token: None,
             },
         }));
-        let runtime =
-            downloader_runtime(Some(DownloaderType::Ffmpeg), &twitch, None, None)
-                .with_ffmpeg_args(args);
+        let runtime = downloader_runtime(Some(DownloaderType::Ffmpeg), &twitch, None, None)
+            .with_ffmpeg_args(args);
         assert!(matches!(runtime, DownloaderRuntime::StreamLink(_)));
     }
 }

@@ -656,7 +656,9 @@ mod tests {
     fn playlist_of(media_sequence: u64, count: usize) -> MediaPlaylist {
         MediaPlaylist {
             media_sequence,
-            segments: (0..count).map(|_| m3u8_rs::MediaSegment::default()).collect(),
+            segments: (0..count)
+                .map(|_| m3u8_rs::MediaSegment::default())
+                .collect(),
             ..Default::default()
         }
     }

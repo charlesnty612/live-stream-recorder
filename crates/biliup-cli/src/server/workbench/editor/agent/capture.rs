@@ -98,9 +98,18 @@ impl Service {
         .execute(&self.pool)
         .await?;
         let seconds = args["seconds"].as_f64().unwrap();
-        let suggested=args["source"].as_str().map(str::trim).filter(|s|!s.is_empty());
-        let label=suggested.map(|s|format!("屏幕（{s}）")).unwrap_or_else(||"屏幕".into());
-        let mic=if args["withMic"]==true{"（含麦克风）"}else{""};
+        let suggested = args["source"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let label = suggested
+            .map(|s| format!("屏幕（{s}）"))
+            .unwrap_or_else(|| "屏幕".into());
+        let mic = if args["withMic"] == true {
+            "（含麦克风）"
+        } else {
+            ""
+        };
         let work=async{
             let approval=json!({"id":id,"text":format!("录制{label} {seconds} 秒{mic}并添加到素材"),"screen":{"source":args["source"],"seconds":seconds,"withMic":args["withMic"]==true}});
             let allowed=self.wait_approval(project,turn,approval,120,cancel).await?;
@@ -140,8 +149,10 @@ impl Service {
         body: axum::body::Body,
     ) -> Result<Value, Error> {
         let (turn, cancel) = self.capture_owner(project, caller)?;
-        let device=device.map(str::trim).filter(|name|!name.is_empty());
-        if device.is_some_and(|name|name.chars().count()>120 || name.chars().any(char::is_control)){
+        let device = device.map(str::trim).filter(|name| !name.is_empty());
+        if device
+            .is_some_and(|name| name.chars().count() > 120 || name.chars().any(char::is_control))
+        {
             return Err(invalid("录制来源名称无效"));
         }
         let mut job = editor::downloads::get(&self.pool, project, id).await?;
@@ -193,9 +204,9 @@ impl Service {
             entry["media"]["id"] = json!(format!("capture-{take}-screen"));
             entry["media"]["source"] =
                 json!({"module":"capture.browser","takeId":take,"kind":"screen"});
-            if let Some(device)=device{
-                entry["media"]["name"]=json!(device);
-                entry["media"]["source"]["device"]=json!(device);
+            if let Some(device) = device {
+                entry["media"]["name"] = json!(device);
+                entry["media"]["source"]["device"] = json!(device);
             }
             let updated=sqlx::query("UPDATE editor_downloads SET phase='ready',result_json=?,error=NULL,updated_at=? WHERE id=? AND project_id=? AND agent_turn_id=? AND phase='capture-uploading' AND EXISTS(SELECT 1 FROM editor_agent_turns WHERE id=? AND status='running')")
                 .bind(entry.to_string()).bind(editor::now_ms()).bind(id).bind(project).bind(&turn).bind(&turn).execute(&self.pool).await?;

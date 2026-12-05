@@ -146,12 +146,27 @@ pub async fn upload(
     input: Upload,
     bytes: &[u8],
 ) -> Result<Vec<Font>, Error> {
-    upload_inner(pool,root,project,input,bytes,None).await
+    upload_inner(pool, root, project, input, bytes, None).await
 }
-pub(crate) async fn upload_agent(pool:&ConnectionPool,root:&Path,project:i64,input:Upload,bytes:&[u8],turn:&str,job:&str)->Result<Vec<Font>,Error>{
-    upload_inner(pool,root,project,input,bytes,Some((turn,job))).await
+pub(crate) async fn upload_agent(
+    pool: &ConnectionPool,
+    root: &Path,
+    project: i64,
+    input: Upload,
+    bytes: &[u8],
+    turn: &str,
+    job: &str,
+) -> Result<Vec<Font>, Error> {
+    upload_inner(pool, root, project, input, bytes, Some((turn, job))).await
 }
-async fn upload_inner(pool:&ConnectionPool,root:&Path,project:i64,input:Upload,bytes:&[u8],owner:Option<(&str,&str)>)->Result<Vec<Font>,Error>{
+async fn upload_inner(
+    pool: &ConnectionPool,
+    root: &Path,
+    project: i64,
+    input: Upload,
+    bytes: &[u8],
+    owner: Option<(&str, &str)>,
+) -> Result<Vec<Font>, Error> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(invalid("字体文件必须小于 2 MiB"));
     }
@@ -208,9 +223,11 @@ async fn upload_inner(pool:&ConnectionPool,root:&Path,project:i64,input:Upload,b
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if let Some((turn,job))=owner{
+    if let Some((turn, job)) = owner {
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM editor_downloads d JOIN editor_agent_turns t ON t.id=d.agent_turn_id WHERE d.id=? AND d.project_id=? AND d.agent_turn_id=? AND d.phase='ready' AND t.status='running' AND json_extract(d.result_json,'$.font')=1 AND json_extract(d.result_json,'$.name')=?)").bind(job).bind(project).bind(turn).bind(&input.name).fetch_one(&mut *tx).await?;
-        if !active{return Err(invalid("助手已停止或下载结果已处理"))}
+        if !active {
+            return Err(invalid("助手已停止或下载结果已处理"));
+        }
     }
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM editor_projects WHERE id=?)")
         .bind(project)
@@ -248,7 +265,13 @@ async fn upload_inner(pool:&ConnectionPool,root:&Path,project:i64,input:Upload,b
             .map_err(|_| invalid("无法保存字体"))?;
     }
     sqlx::query("INSERT OR IGNORE INTO editor_project_fonts(project_id,hash,extension,family,weight,style,name,bytes,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(project).bind(hash).bind(ext).bind(family).bind(weight).bind(style).bind(input.name).bind(bytes.len() as i64).bind(super::now_ms()).execute(&mut *tx).await?;
-    if let Some((_,job))=owner{sqlx::query("UPDATE editor_downloads SET phase='done',error=NULL,updated_at=? WHERE id=?").bind(super::now_ms()).bind(job).execute(&mut *tx).await?;}
+    if let Some((_, job)) = owner {
+        sqlx::query("UPDATE editor_downloads SET phase='done',error=NULL,updated_at=? WHERE id=?")
+            .bind(super::now_ms())
+            .bind(job)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     list(pool, project).await
 }

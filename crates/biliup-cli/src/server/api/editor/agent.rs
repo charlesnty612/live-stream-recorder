@@ -19,18 +19,27 @@ use std::sync::Arc;
 #[derive(Deserialize)]
 pub struct History {
     before: Option<i64>,
-    #[serde(rename="beforeId")]
-    before_id:Option<String>,
+    #[serde(rename = "beforeId")]
+    before_id: Option<String>,
 }
-pub async fn screen_take(State(jobs):State<Arc<RenderJobs>>,caller:Caller,Path(project):Path<i64>,Json(answer):Json<crate::server::workbench::editor::agent::capture::Answer>)->Response{
-    response(jobs.editor_agent.screen_answer(project,answer,&caller).await)
+pub async fn screen_take(
+    State(jobs): State<Arc<RenderJobs>>,
+    caller: Caller,
+    Path(project): Path<i64>,
+    Json(answer): Json<crate::server::workbench::editor::agent::capture::Answer>,
+) -> Response {
+    response(
+        jobs.editor_agent
+            .screen_answer(project, answer, &caller)
+            .await,
+    )
 }
 pub async fn state(
     State(pool): State<ConnectionPool>,
     Path(project): Path<i64>,
     Query(query): Query<History>,
 ) -> Response {
-    response(store::state_page(&pool, project, query.before,query.before_id.as_deref()).await)
+    response(store::state_page(&pool, project, query.before, query.before_id.as_deref()).await)
 }
 pub async fn send(
     State(jobs): State<Arc<RenderJobs>>,
@@ -126,17 +135,51 @@ pub async fn image(
         Err(error) => response::<()>(Err(error.into())),
     }
 }
-pub async fn file(State(pool):State<ConnectionPool>,Path((project,id)):Path<(i64,String)>)->Response{
-    use axum::{http::{StatusCode,header},response::IntoResponse};
-    let result=sqlx::query_as::<_,(String,String,String)>("SELECT name,format,content FROM editor_agent_files WHERE project_id=? AND id=?").bind(project).bind(id).fetch_optional(&pool).await;
-    match result{
-        Ok(Some((name,format,content)))=>{
-            let mut response=([(header::CONTENT_TYPE,if format=="vtt"{"text/vtt; charset=utf-8"}else{"application/x-subrip; charset=utf-8"}),(header::CACHE_CONTROL,"private, no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],content).into_response();
-            let disposition=format!("attachment; filename=\"subtitles.{format}\"; filename*=UTF-8''{}",urlencoding::encode(&name));
-            if let Ok(value)=disposition.parse(){response.headers_mut().insert(header::CONTENT_DISPOSITION,value);}
+pub async fn file(
+    State(pool): State<ConnectionPool>,
+    Path((project, id)): Path<(i64, String)>,
+) -> Response {
+    use axum::{
+        http::{StatusCode, header},
+        response::IntoResponse,
+    };
+    let result = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT name,format,content FROM editor_agent_files WHERE project_id=? AND id=?",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(&pool)
+    .await;
+    match result {
+        Ok(Some((name, format, content))) => {
+            let mut response = (
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        if format == "vtt" {
+                            "text/vtt; charset=utf-8"
+                        } else {
+                            "application/x-subrip; charset=utf-8"
+                        },
+                    ),
+                    (header::CACHE_CONTROL, "private, no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                content,
+            )
+                .into_response();
+            let disposition = format!(
+                "attachment; filename=\"subtitles.{format}\"; filename*=UTF-8''{}",
+                urlencoding::encode(&name)
+            );
+            if let Ok(value) = disposition.parse() {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
             response
-        },
-        Ok(None)=>StatusCode::NOT_FOUND.into_response(),
-        Err(error)=>response::<()>(Err(error.into()))
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => response::<()>(Err(error.into())),
     }
 }

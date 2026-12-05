@@ -842,15 +842,23 @@ mod tests {
     async fn fixture() -> (tempfile::TempDir, ConnectionPool) {
         let dir = tempfile::tempdir().unwrap();
         let pool = ConnectionManager::new_pool(dir.path().join("data.sqlite3").to_str().unwrap())
-            .await.unwrap();
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO livestreamers (id,url,remark) VALUES (1,'https://a','a')")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         (dir, pool)
     }
 
     async fn ended_source(pool: &ConnectionPool) -> i64 {
-        let info = StreamerInfo::new("a", "https://a", "t",
-            DateTime::<Utc>::from_timestamp_millis(1_000).unwrap(), "");
+        let info = StreamerInfo::new(
+            "a",
+            "https://a",
+            "t",
+            DateTime::<Utc>::from_timestamp_millis(1_000).unwrap(),
+            "",
+        );
         let id = open_session(pool, 1, &info, 1_000, 0).await.unwrap().id;
         close_session(pool, id, 2_000).await.unwrap();
         id
@@ -871,14 +879,26 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         // 重连：在同一写事务里把 ended_at 重置为 NULL 后提交。
         sqlx::query("UPDATE stream_sessions SET ended_at=NULL WHERE id=?")
-            .bind(id).execute(&mut *reconnect).await.unwrap();
+            .bind(id)
+            .execute(&mut *reconnect)
+            .await
+            .unwrap();
         reconnect.commit().await.unwrap();
 
         let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
-            .await.expect("delete_session 不应长期挂起")
-            .unwrap().unwrap();
-        assert_eq!(outcome, DeleteSessionOutcome::NotEnded, "重连后变活跃的场次不得删除");
-        assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
+            .await
+            .expect("delete_session 不应长期挂起")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeleteSessionOutcome::NotEnded,
+            "重连后变活跃的场次不得删除"
+        );
+        assert!(
+            session(&pool, id).await.unwrap().is_some(),
+            "场次记录必须仍在"
+        );
     }
 
     /// 并发将已结束场次加入合集后，删除必须在写事务内重新校验 session_group_members（BUG-58）。
@@ -888,7 +908,10 @@ mod tests {
         let id = ended_source(&pool).await;
         let group_id = ended_source(&pool).await;
         sqlx::query("UPDATE stream_sessions SET kind='group' WHERE id=?")
-            .bind(group_id).execute(&pool).await.unwrap();
+            .bind(group_id)
+            .execute(&pool)
+            .await
+            .unwrap();
 
         let mut grouping = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let pool_bg = pool.clone();
@@ -906,10 +929,19 @@ mod tests {
         grouping.commit().await.unwrap();
 
         let outcome = tokio::time::timeout(Duration::from_secs(5), deleting)
-            .await.expect("delete_session 不应长期挂起")
-            .unwrap().unwrap();
-        assert_eq!(outcome, DeleteSessionOutcome::GroupMember, "已并入合集的源场次不得删除");
-        assert!(session(&pool, id).await.unwrap().is_some(), "场次记录必须仍在");
+            .await
+            .expect("delete_session 不应长期挂起")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome,
+            DeleteSessionOutcome::GroupMember,
+            "已并入合集的源场次不得删除"
+        );
+        assert!(
+            session(&pool, id).await.unwrap().is_some(),
+            "场次记录必须仍在"
+        );
     }
 
     /// 合集自身的 stream_sessions.ended_at 非空，但尾成员在写事务内被重开（ended_at=NULL）时，
@@ -958,7 +990,10 @@ mod tests {
             DeleteSessionOutcome::NotEnded,
             "尾成员重新变活跃的合集不得删除"
         );
-        assert!(session(&pool, group_id).await.unwrap().is_some(), "合集记录必须仍在");
+        assert!(
+            session(&pool, group_id).await.unwrap().is_some(),
+            "合集记录必须仍在"
+        );
 
         close_session(&pool, s2, 3_000).await.unwrap();
         assert_eq!(
@@ -973,7 +1008,10 @@ mod tests {
     async fn delete_session_still_removes_ended_session() {
         let (_dir, pool) = fixture().await;
         let id = ended_source(&pool).await;
-        assert_eq!(delete_session(&pool, id).await.unwrap(), DeleteSessionOutcome::Deleted);
+        assert_eq!(
+            delete_session(&pool, id).await.unwrap(),
+            DeleteSessionOutcome::Deleted
+        );
         assert!(session(&pool, id).await.unwrap().is_none());
     }
 }

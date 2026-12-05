@@ -1192,17 +1192,47 @@ mod tests {
     #[test]
     fn fleet_shipped_migration_checksums_are_frozen() {
         const FLEET_FROZEN: &[(i64, &str)] = &[
-            (1, "ffd740cff5fdaeb33e832d290112ce69dbc46d8993f753d7d98acb6bd9b634cc929890bae23a4385280f18dafaabe8c1"),
-            (2, "647b577b8a045a666dcd6bef202e002f6f5b47124fb3e34428b2183954ac3c0c9f5515abc8db85836f5fa142cfef97c9"),
-            (3, "4e2c70a99c89784c8dd484b6194b435b44aec807acbd8050d26d79b45d11a03753fe1d79943e804b84fb3045a30a6112"),
-            (4, "46a662525e8dd5178e903abb31db633c26eeaf4c924be73ba3e3031a80f5dc0025341c635167ad28e18440ea13c2b29a"),
-            (5, "c23607563211161fda918092a2f7be5466a181665b80e12e7075ed4c1f2dba53a885f56987cd7c4309074547f3b1d4af"),
-            (6, "c0ca05edd662e1687e2c52dcf3c49842e839447b39cd1e9fc4fd22e0b36534069ba71e94282a6c401f622667c0e6cef7"),
-            (7, "94355800e8a52e4816853a06da63ec58152de630dd3bccc15eb65d98b853be5ec9f08c4a47a122b0855f280f6e209ea7"),
+            (
+                1,
+                "ffd740cff5fdaeb33e832d290112ce69dbc46d8993f753d7d98acb6bd9b634cc929890bae23a4385280f18dafaabe8c1",
+            ),
+            (
+                2,
+                "647b577b8a045a666dcd6bef202e002f6f5b47124fb3e34428b2183954ac3c0c9f5515abc8db85836f5fa142cfef97c9",
+            ),
+            (
+                3,
+                "4e2c70a99c89784c8dd484b6194b435b44aec807acbd8050d26d79b45d11a03753fe1d79943e804b84fb3045a30a6112",
+            ),
+            (
+                4,
+                "46a662525e8dd5178e903abb31db633c26eeaf4c924be73ba3e3031a80f5dc0025341c635167ad28e18440ea13c2b29a",
+            ),
+            (
+                5,
+                "c23607563211161fda918092a2f7be5466a181665b80e12e7075ed4c1f2dba53a885f56987cd7c4309074547f3b1d4af",
+            ),
+            (
+                6,
+                "c0ca05edd662e1687e2c52dcf3c49842e839447b39cd1e9fc4fd22e0b36534069ba71e94282a6c401f622667c0e6cef7",
+            ),
+            (
+                7,
+                "94355800e8a52e4816853a06da63ec58152de630dd3bccc15eb65d98b853be5ec9f08c4a47a122b0855f280f6e209ea7",
+            ),
         ];
         let fleet = &crate::server::fleet::FLEET_MIGRATOR;
-        let actual: Vec<(i64, String)> = fleet.iter().map(|m| (m.version, hex_lower(&m.checksum))).collect();
-        let expected: Vec<(i64, String)> = FLEET_FROZEN.iter().map(|(v, c)| (*v, (*c).to_string())).collect();
-        assert_eq!(actual, expected, "Fleet 已发布迁移被就地改写：必须新增迁移，不能改历史文件");
+        let actual: Vec<(i64, String)> = fleet
+            .iter()
+            .map(|m| (m.version, hex_lower(&m.checksum)))
+            .collect();
+        let expected: Vec<(i64, String)> = FLEET_FROZEN
+            .iter()
+            .map(|(v, c)| (*v, (*c).to_string()))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "Fleet 已发布迁移被就地改写：必须新增迁移，不能改历史文件"
+        );
     }
 }

@@ -1,6 +1,5 @@
 /// 业务路由的访问控制（登录 + 权限点）
 pub mod access;
-pub mod outputs;
 pub mod activity_events;
 /// 认证相关API
 pub mod auth;
@@ -39,6 +38,7 @@ pub mod live_rates;
 /// 切片工作台的标记
 pub mod markers;
 pub mod mosaic_frame;
+pub mod outputs;
 /// 非超管的配置与主播数据脱敏
 pub mod redact;
 /// 直播转播：把正在录制的流转推到别的平台 RTMP 地址

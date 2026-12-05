@@ -1174,7 +1174,10 @@ mod tests {
     #[test]
     fn merge_samples_does_not_underflow_on_extreme_timestamps() {
         let mut samples = VecDeque::new();
-        merge_samples(&mut samples, vec![sample(i64::MIN + 1), sample(i64::MIN + 2)]);
+        merge_samples(
+            &mut samples,
+            vec![sample(i64::MIN + 1), sample(i64::MIN + 2)],
+        );
         assert_eq!(samples.len(), 2);
     }
 

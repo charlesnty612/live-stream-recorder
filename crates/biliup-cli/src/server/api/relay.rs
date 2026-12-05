@@ -24,22 +24,22 @@ use crate::server::infrastructure::connection_pool::ConnectionPool;
 use crate::server::infrastructure::context::{Worker, WorkerStatus};
 use crate::server::infrastructure::repositories::get_all_streamer;
 use crate::server::workbench::recorder::now_ms;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Response};
 use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use biliup::downloader::live::LiveStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path as FsPath, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{Duration, sleep, timeout};
 use tracing::info;
 
 /// 巡检间隔：录制状态与直链都是内存里的值，轮询本身不产生平台请求。
@@ -292,7 +292,10 @@ fn migrate_task(item: &serde_json::Value) -> (Option<RelayTask>, bool) {
         "targets".to_string(),
         serde_json::json!([{ "url": url, "enabled": true }]),
     );
-    (serde_json::from_value(serde_json::Value::Object(migrated)).ok(), true)
+    (
+        serde_json::from_value(serde_json::Value::Object(migrated)).ok(),
+        true,
+    )
 }
 
 /// 写任务文件（BUG-48: 唯一临时文件 + 0o600 + sync_all + 原子 rename）。
@@ -513,7 +516,9 @@ impl RelayService {
             .map(|runtime| runtime.retry_at - now)
             .min();
         match soonest {
-            Some(wait) => Duration::from_millis((wait.max(50) as u64).min(TICK_INTERVAL.as_millis() as u64)),
+            Some(wait) => {
+                Duration::from_millis((wait.max(50) as u64).min(TICK_INTERVAL.as_millis() as u64))
+            }
             None => TICK_INTERVAL,
         }
     }
@@ -790,7 +795,12 @@ impl RelayService {
         };
         self.set_state_with_message(key, "retrying", message.map(|m| mask_secrets(&m)), None)
             .await;
-        info!(id = task.id, index, delay_ms = delay, "转播进程退出，等待退避后重建");
+        info!(
+            id = task.id,
+            index,
+            delay_ms = delay,
+            "转播进程退出，等待退避后重建"
+        );
     }
 
     /// 起一个 FFmpeg 进程：单目标单输出。
@@ -808,13 +818,8 @@ impl RelayService {
             let slots = self.slots.lock().await;
             if at_process_limit(slots.len()) {
                 drop(slots);
-                self.set_state_with_message(
-                    key,
-                    "error",
-                    Some(process_limit_message()),
-                    None,
-                )
-                .await;
+                self.set_state_with_message(key, "error", Some(process_limit_message()), None)
+                    .await;
                 return;
             }
         }
@@ -1029,12 +1034,10 @@ impl RelayService {
     async fn stop(&self, id: i64) {
         let removed: Vec<Slot> = {
             let mut slots = self.slots.lock().await;
-            let keys: Vec<TargetKey> = slots
-                .keys()
-                .filter(|key| key.0 == id)
-                .copied()
-                .collect();
-            keys.into_iter().filter_map(|key| slots.remove(&key)).collect()
+            let keys: Vec<TargetKey> = slots.keys().filter(|key| key.0 == id).copied().collect();
+            keys.into_iter()
+                .filter_map(|key| slots.remove(&key))
+                .collect()
         };
         for slot in removed {
             kill_slot(slot).await;
@@ -1061,7 +1064,9 @@ impl RelayService {
                 .filter(|key| key.0 == id && key.1 >= len)
                 .copied()
                 .collect();
-            keys.into_iter().filter_map(|key| slots.remove(&key)).collect()
+            keys.into_iter()
+                .filter_map(|key| slots.remove(&key))
+                .collect()
         };
         for slot in removed {
             kill_slot(slot).await;
@@ -1335,7 +1340,10 @@ impl RelayService {
 
     /// 单个任务的视图。
     pub async fn view(&self, id: i64, pool: &ConnectionPool) -> Option<RelayView> {
-        self.views(pool).await.into_iter().find(|view| view.id == id)
+        self.views(pool)
+            .await
+            .into_iter()
+            .find(|view| view.id == id)
     }
 
     /// 取每个目标的进程快照（启动时刻与统计），供视图拼装。
@@ -1431,9 +1439,7 @@ fn backoff_delay_ms(failures: u32) -> i64 {
 
 /// 日志里是否出现「源流与直传不兼容」的关键字。
 fn is_fallback_marker(tail: &str) -> bool {
-    FALLBACK_MARKERS
-        .iter()
-        .any(|marker| tail.contains(marker))
+    FALLBACK_MARKERS.iter().any(|marker| tail.contains(marker))
 }
 
 /// stderr 行是否是目标端错误（大小写无关地含 rtmp / rtmps 地址且带 error / failed）。
@@ -1758,10 +1764,7 @@ fn build_ffmpeg_args(
             args.push("-bufsize".into());
             args.push(format!("{}k", bitrate.saturating_mul(2)));
             args.extend(
-                [
-                    "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-                ]
-                .map(String::from),
+                ["-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"].map(String::from),
             );
         }
     }
@@ -1868,7 +1871,10 @@ fn is_rtmp_target(target: &str) -> bool {
         };
         &hostport[1..end]
     } else {
-        hostport.rsplit_once(':').map(|(h, _)| h).unwrap_or(hostport)
+        hostport
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(hostport)
     };
     if host.is_empty() {
         return false;
@@ -1982,7 +1988,11 @@ fn mask_secrets(line: &str) -> String {
             .find("rtmp://")
             .map(|pos| (cursor + pos, 7))
             .into_iter()
-            .chain(lower[cursor..].find("rtmps://").map(|pos| (cursor + pos, 8)))
+            .chain(
+                lower[cursor..]
+                    .find("rtmps://")
+                    .map(|pos| (cursor + pos, 8)),
+            )
             .min_by_key(|(pos, _)| *pos);
         let Some((start, _scheme_len)) = found else {
             break;
@@ -2240,11 +2250,7 @@ pub async fn relay_log(
         .relay
         .log_tail(id, query.target, task.targets.len())
         .await;
-    (
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        text,
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }
 
 /// `POST /v1/relay/{id}/restart`
@@ -2437,8 +2443,14 @@ mod tests {
             mask_target("rtmp://push.weixin.qq.com/live/abc123"),
             "rtmp://push.weixin.qq.com/live/(已隐藏)"
         );
-        assert_eq!(mask_target("rtmp://host/app/KEY"), "rtmp://host/app/(已隐藏)");
-        assert_eq!(mask_target("rtmps://host/app/KEY"), "rtmps://host/app/(已隐藏)");
+        assert_eq!(
+            mask_target("rtmp://host/app/KEY"),
+            "rtmp://host/app/(已隐藏)"
+        );
+        assert_eq!(
+            mask_target("rtmps://host/app/KEY"),
+            "rtmps://host/app/(已隐藏)"
+        );
         assert_eq!(
             mask_target("rtmp://host:1935/app/KEY"),
             "rtmp://host:1935/app/(已隐藏)"
@@ -2465,7 +2477,10 @@ mod tests {
         assert_eq!(mask_target(""), "");
         assert_eq!(mask_target("not-a-url"), "not-a-url");
         assert_eq!(mask_target("rtmp://host/KEY"), "rtmp://host/(已隐藏)");
-        assert_eq!(mask_target("rtmp://host?key=SECRET"), "rtmp://host?(已隐藏)");
+        assert_eq!(
+            mask_target("rtmp://host?key=SECRET"),
+            "rtmp://host?(已隐藏)"
+        );
     }
 
     /// 单段路径的密钥判据：等号、长串、大写数字混合紧凑串。
@@ -2524,9 +2539,7 @@ mod tests {
         let delays: Vec<i64> = (0..8).map(backoff_delay_ms).collect();
         assert_eq!(
             delays,
-            vec![
-                1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000
-            ]
+            vec![1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]
         );
     }
 
@@ -2586,8 +2599,15 @@ mod tests {
         assert!(contains_args(&args, &["-map", "0:v:0?"]));
         assert!(contains_args(&args, &["-map", "0:a:0?"]));
         assert!(contains_args(&args, &["-c", "copy"]));
-        assert!(contains_args(&args, &["-i", "https://cdn.example/live.flv"]));
-        assert!(!args.iter().any(|arg| arg == "anullsrc=channel_layout=stereo:sample_rate=44100"));
+        assert!(contains_args(
+            &args,
+            &["-i", "https://cdn.example/live.flv"]
+        ));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "anullsrc=channel_layout=stereo:sample_rate=44100")
+        );
         assert!(contains_args(
             &args,
             &["-f", "flv", "-flvflags", "no_duration_filesize"]
@@ -2642,7 +2662,11 @@ mod tests {
         assert!(contains_args(&args, &["-b:v", "2500k"]));
         assert!(contains_args(&args, &["-maxrate", "3000k"]));
         assert!(contains_args(&args, &["-bufsize", "5000k"]));
-        assert!(!args.iter().any(|arg| arg == "anullsrc=channel_layout=stereo:sample_rate=44100"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "anullsrc=channel_layout=stereo:sample_rate=44100")
+        );
     }
 
     #[test]
@@ -2861,10 +2885,10 @@ mod tests {
         let total = aggregate_task_stats(&[("waiting", a), ("error", b)]);
         assert_eq!(total.uptime_ms, 0);
         assert_eq!(total.speed, 0.0);
-        let total = aggregate_task_stats(&[("relaying", RelayStats { speed: 0.0, ..a }), (
-            "relaying",
-            b,
-        )]);
+        let total = aggregate_task_stats(&[
+            ("relaying", RelayStats { speed: 0.0, ..a }),
+            ("relaying", b),
+        ]);
         assert!((total.speed - 0.9).abs() < 0.001);
     }
 
@@ -3075,7 +3099,10 @@ mod tests {
     #[test]
     fn source_resolution_variants_cover_every_branch() {
         let source = sample_source();
-        assert!(matches!(SourceResolution::Disabled, SourceResolution::Disabled));
+        assert!(matches!(
+            SourceResolution::Disabled,
+            SourceResolution::Disabled
+        ));
         assert!(matches!(
             SourceResolution::Ready(source.clone()),
             SourceResolution::Ready(_)
@@ -3084,7 +3111,10 @@ mod tests {
             SourceResolution::MissingRoom(message) => assert!(message.contains("不存在")),
             _ => panic!("分支不匹配"),
         }
-        assert!(matches!(SourceResolution::Waiting, SourceResolution::Waiting));
+        assert!(matches!(
+            SourceResolution::Waiting,
+            SourceResolution::Waiting
+        ));
         assert!(matches!(
             SourceResolution::Error("boom".into()),
             SourceResolution::Error(_)

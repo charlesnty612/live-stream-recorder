@@ -55,8 +55,8 @@ pub use ttinglive::TTingLive;
 pub use twitcasting::Twitcasting;
 pub use twitch::{Twitch, TwitchVideos};
 pub use wechat_channels::{
-    OneshotTarget, WechatChannels, decode_oneshot, encode_oneshot, host_is_wechat, is_oneshot,
-    oneshot_stream_url_allowed, DEFAULT_WHITELIST, ONESHOT_PLATFORM, ONESHOT_SCHEME,
+    DEFAULT_WHITELIST, ONESHOT_PLATFORM, ONESHOT_SCHEME, OneshotTarget, WechatChannels,
+    decode_oneshot, encode_oneshot, host_is_wechat, is_oneshot, oneshot_stream_url_allowed,
 };
 pub use youtube::Youtube;
 pub use yy::YY;
@@ -574,8 +574,15 @@ mod url_operand_tests {
 
     #[test]
     fn option_parsing_is_terminated_before_the_url() {
-        assert_eq!(url_operand("https://example.com/x"), ["--", "https://example.com/x"]);
-        assert_eq!(url_operand("--help")[0], "--", "以 - 开头的元数据也要放在 -- 之后");
+        assert_eq!(
+            url_operand("https://example.com/x"),
+            ["--", "https://example.com/x"]
+        );
+        assert_eq!(
+            url_operand("--help")[0],
+            "--",
+            "以 - 开头的元数据也要放在 -- 之后"
+        );
     }
 }
 /// 外部工具（yt-dlp / streamlink）只接受 http(s) URL 作为操作数。

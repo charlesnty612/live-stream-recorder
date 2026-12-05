@@ -178,9 +178,7 @@ impl SyncDownloader {
             Some(stdin) => stdin,
             None => {
                 self.kill_children().await;
-                return Err(
-                    AppError::Custom("failed to capture ffmpeg stdin".to_string()).into(),
-                );
+                return Err(AppError::Custom("failed to capture ffmpeg stdin".to_string()).into());
             }
         };
         tokio::spawn(async move {
@@ -414,8 +412,14 @@ fn format_ffmpeg_headers(headers: &HashMap<String, String>) -> String {
     headers
         .iter()
         .filter_map(|(k, v)| {
-            let k: String = k.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
-            let v: String = v.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect();
+            let k: String = k
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
+            let v: String = v
+                .chars()
+                .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+                .collect();
             if k.is_empty() {
                 None
             } else {

@@ -424,19 +424,33 @@ impl Library {
             .ok_or_else(|| "该音源没有可用的 CC0 / CC BY 音频".into())
     }
     pub async fn add(&self, project: i64, source: &str, id: &str) -> Result<Value, String> {
-        self.add_limited(project,source,id,200*1024*1024,|_,_|{}).await
+        self.add_limited(project, source, id, 200 * 1024 * 1024, |_, _| {})
+            .await
     }
-    pub(crate) async fn add_limited(&self,project:i64,source:&str,id:&str,max:usize,mut progress:impl FnMut(u64,Option<u64>)+Send+'static)->Result<Value,String>{
+    pub(crate) async fn add_limited(
+        &self,
+        project: i64,
+        source: &str,
+        id: &str,
+        max: usize,
+        mut progress: impl FnMut(u64, Option<u64>) + Send + 'static,
+    ) -> Result<Value, String> {
         let hit = self.hit(source, id).await?;
         let response = public_http::get(&hit.url, None, None).await?;
         if !response.status().is_success() {
             return Err(format!("音源下载失败（{}）", response.status().as_u16()));
         }
-        let max=max.min(200*1024*1024);let total=response.content_length();
-        if total.is_some_and(|n|n>max as u64){return Err("音源超过本次下载大小限制".into())}
+        let max = max.min(200 * 1024 * 1024);
+        let total = response.content_length();
+        if total.is_some_and(|n| n > max as u64) {
+            return Err("音源超过本次下载大小限制".into());
+        }
         use futures::TryStreamExt;
-        let mut downloaded=0u64;
-        let stream=public_http::stream(response,max).inspect_ok(move|chunk|{downloaded+=chunk.len() as u64;progress(downloaded,total);});
+        let mut downloaded = 0u64;
+        let stream = public_http::stream(response, max).inspect_ok(move |chunk| {
+            downloaded += chunk.len() as u64;
+            progress(downloaded, total);
+        });
         let mut value = super::imports::upload(
             &self.pool,
             &self.root,

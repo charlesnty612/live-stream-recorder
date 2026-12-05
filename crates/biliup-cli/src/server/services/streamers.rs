@@ -97,7 +97,10 @@ pub(crate) async fn canonicalize_url(
         return UrlResolution::Keep;
     };
     let request = {
-        let config = services.config.read().unwrap_or_else(|error| error.into_inner());
+        let config = services
+            .config
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
         live_request_with(
             &config,
             services.client.client.clone(),
@@ -157,7 +160,11 @@ pub async fn add_streamer(
         if let Err(rollback) = del_streamer(&services.pool, live_streamers.id).await {
             error!(id = live_streamers.id, %rollback, "新增主播加入监控失败，回滚 DB 行也失败");
         } else {
-            info!(id = live_streamers.id, url = url, "新增主播加入监控失败，已回滚 DB 行");
+            info!(
+                id = live_streamers.id,
+                url = url,
+                "新增主播加入监控失败，已回滚 DB 行"
+            );
         }
         return Err(match error {
             AddRoomError::UnsupportedUrl(_) => AddStreamerError::UnsupportedUrl,
@@ -222,7 +229,10 @@ pub async fn update_streamer(
         .await
         .is_some_and(|worker| {
             matches!(
-                *worker.downloader_status.read().unwrap_or_else(|error| error.into_inner()),
+                *worker
+                    .downloader_status
+                    .read()
+                    .unwrap_or_else(|error| error.into_inner()),
                 WorkerStatus::Pause
             )
         });
@@ -291,7 +301,11 @@ pub async fn toggle_pause(managers: &DownloadManager, id: i64) -> AppResult<()> 
     let worker = managers.get_room_by_id(id).await;
     if let Some(w) = worker {
         let _control = w.recording_control.lock().await;
-        let worker_status = w.downloader_status.read().unwrap_or_else(|error| error.into_inner()).clone();
+        let worker_status = w
+            .downloader_status
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         managers
             .persist_pause(id, !matches!(worker_status, WorkerStatus::Pause))
             .await?;
@@ -380,12 +394,14 @@ mod tests {
 
         async fn check_stream(&self, request: LiveRequest) -> LiveResult<LiveStatus> {
             let _ = self.probed.send(request.url.clone());
-            let mode = self.mode.read().unwrap_or_else(|error| error.into_inner()).clone();
+            let mode = self
+                .mode
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
             match mode {
                 Mode::Offline => Ok(LiveStatus::Offline),
-                Mode::Error(message) => {
-                    Err(biliup::downloader::live::LiveError::custom(message))
-                }
+                Mode::Error(message) => Err(biliup::downloader::live::LiveError::custom(message)),
                 Mode::Live(raw_stream_url) => {
                     // 与真实插件返回的流结构同形：录制任务会真的被建起来（场次落库、状态变
                     // Working），不是靠断言假装的。
@@ -468,7 +484,9 @@ mod tests {
             Arc::new(BiliBackend::new(config.clone(), client.clone())),
         ));
         let managers = Arc::new(managers);
-        let relay = Arc::new(crate::server::api::relay::RelayService::new(managers.clone()));
+        let relay = Arc::new(crate::server::api::relay::RelayService::new(
+            managers.clone(),
+        ));
         let services = ServiceRegister {
             upload_observations: managers.upload_observations(),
             room_cover_refresh: None,
@@ -681,7 +699,10 @@ mod tests {
         let err = f
             .services
             .managers
-            .add_room(f.services.worker(streamer(99, "https://unknown.example/9"), None))
+            .add_room(
+                f.services
+                    .worker(streamer(99, "https://unknown.example/9"), None),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AddRoomError::UnsupportedUrl(_)), "{err:?}");
@@ -694,7 +715,10 @@ mod tests {
         let err = f
             .services
             .managers
-            .add_room(f.services.worker(streamer(100, "https://stuck.example/9"), None))
+            .add_room(
+                f.services
+                    .worker(streamer(100, "https://stuck.example/9"), None),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AddRoomError::Database(_)), "{err:?}");
@@ -735,7 +759,10 @@ mod tests {
             ..added.clone()
         };
         assert!(update_streamer(&f.services, edited).await.is_err());
-        assert_eq!(saved(&f.services.pool, added.id).await.unwrap().url, added.url);
+        assert_eq!(
+            saved(&f.services.pool, added.id).await.unwrap().url,
+            added.url
+        );
     }
 
     /// BUG-08：更新为不支持的 URL 时必须在动库/删房前拦截，保留原 DB 行、原房间监控及暂停状态。
@@ -933,11 +960,7 @@ mod tests {
 
     async fn scripted_fixture(
         mode: Mode,
-    ) -> (
-        Fixture,
-        Arc<std::sync::RwLock<Mode>>,
-        Arc<ScriptedPlatform>,
-    ) {
+    ) -> (Fixture, Arc<std::sync::RwLock<Mode>>, Arc<ScriptedPlatform>) {
         let mode = Arc::new(std::sync::RwLock::new(mode));
         let (probed_tx, probed) = mpsc::unbounded_channel();
         let plugin = Arc::new(ScriptedPlatform {
@@ -980,7 +1003,10 @@ mod tests {
             .expect("匿名可达平台的他人直播间应能新增");
 
         // 地址原样入库：没有「本人直播间」字段，也没有把 URL 换成本人身份相关的东西
-        assert_eq!(saved(&f.services.pool, added.id).await.unwrap().url, STRANGER_ROOM);
+        assert_eq!(
+            saved(&f.services.pool, added.id).await.unwrap().url,
+            STRANGER_ROOM
+        );
         // 已加入监控（不是只写库）
         let room = f
             .services
@@ -1042,7 +1068,8 @@ mod tests {
     #[tokio::test]
     async fn going_offline_creates_no_new_session_and_pauses_nothing() {
         // 直链指向必然连不上的端口：录制任务会真的建起来，然后很快自己收尾
-        let (f, mode, _plugin) = scripted_fixture(Mode::Live("http://127.0.0.1:9/x.flv".into())).await;
+        let (f, mode, _plugin) =
+            scripted_fixture(Mode::Live("http://127.0.0.1:9/x.flv".into())).await;
         let added = add_streamer(&f.services, insert(STRANGER_ROOM))
             .await
             .unwrap();
@@ -1077,22 +1104,13 @@ mod tests {
             .unwrap();
         // 等一轮探测（第一轮立刻发生），确认失败被累计
         let _ = tokio::time::timeout(Duration::from_secs(5), f.probed.recv()).await;
-        let room = f
-            .services
-            .managers
-            .get_room_by_id(added.id)
-            .await
-            .unwrap();
+        let room = f.services.managers.get_room_by_id(added.id).await.unwrap();
         assert!(
             wait_until_probe_failure(&room, Duration::from_secs(5)).await,
             "查询失败必须被记录成可见状态"
         );
         let fault = room.probe_fault().expect("失败必须带可见原因");
-        assert!(
-            fault.message.contains("能力不可用"),
-            "{}",
-            fault.message
-        );
+        assert!(fault.message.contains("能力不可用"), "{}", fault.message);
         assert!(fault.hint.is_some(), "受限平台必须给出可执行提示");
         // 失败不是下播：不暂停、不建场次、仍在监控
         assert_ne!(status_of(&room), "Pause");
@@ -1103,8 +1121,7 @@ mod tests {
     /// 手动暂停优先于自动循环：暂停后不再探测，失败状态也不把房间「救回」队列。
     #[tokio::test]
     async fn a_manual_pause_is_not_overridden_by_the_failing_probe_loop() {
-        let (mut f, _mode, _plugin) =
-            scripted_fixture(Mode::Error("网络不可达".to_string())).await;
+        let (mut f, _mode, _plugin) = scripted_fixture(Mode::Error("网络不可达".to_string())).await;
         let added = add_streamer(&f.services, insert(STRANGER_ROOM))
             .await
             .unwrap();
@@ -1234,7 +1251,6 @@ mod tests {
         false
     }
 
-
     /// 重复添加同一直播间：服务层给 `Duplicate`，HTTP 层映射 409，且**不新增**第二个监控/录制任务。
     ///
     /// 走的是真实依赖：临时 SQLite 真库 + 真迁移 + 真 DownloadManager/Monitor，只有插件是替身。
@@ -1253,7 +1269,11 @@ mod tests {
         let first = add_streamer(&f.services, insert(url))
             .await
             .expect("首次添加应成功");
-        assert_eq!(f.services.managers.get_rooms().await.len(), 1, "应只有 1 个监控任务");
+        assert_eq!(
+            f.services.managers.get_rooms().await.len(),
+            1,
+            "应只有 1 个监控任务"
+        );
 
         // 第二次：真实唯一约束冲突 → 服务层 Duplicate
         let second = add_streamer(&f.services, insert(url)).await;

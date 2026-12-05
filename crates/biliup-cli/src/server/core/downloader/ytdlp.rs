@@ -178,7 +178,10 @@ impl YouTubeDownloader {
 
     /// spawn 子进程并等待其退出，期间由 stop() 通过 process_handle kill。
     /// stdout/stderr 交给独立 task 收集，避免管道写满阻塞子进程（等价原 cmd.output()）。
-    async fn spawn_and_wait(&self, mut cmd: tokio::process::Command) -> AppResult<std::process::Output> {
+    async fn spawn_and_wait(
+        &self,
+        mut cmd: tokio::process::Command,
+    ) -> AppResult<std::process::Output> {
         cmd.kill_on_drop(true);
         let mut child = cmd.spawn().change_context(AppError::Unknown)?;
         let mut stdout = child.stdout.take();
@@ -201,11 +204,19 @@ impl YouTubeDownloader {
         // 轮询 try_wait：每次短暂持锁即释放，给 stop() 拿锁 kill 的窗口。
         let status = loop {
             let mut h = self.process_handle.write().await;
-            let Some(c) = h.as_mut() else { break None; };
+            let Some(c) = h.as_mut() else {
+                break None;
+            };
             let r = c.try_wait().change_context(AppError::Unknown)?;
             match r {
-                Some(s) => { h.take(); break Some(s); }
-                None => { drop(h); tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
+                Some(s) => {
+                    h.take();
+                    break Some(s);
+                }
+                None => {
+                    drop(h);
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
             }
         };
         let Some(status) = status else {
@@ -321,10 +332,13 @@ impl YouTubeDownloader {
 
         info!("运行: {}", redact_process_debug(&cmd));
         // BUG-07：用 spawn_and_wait 替代 cmd.output().await，stop() 可主动 kill 子进程。
-        let output = self.spawn_and_wait(cmd).await.change_context(AppError::Custom(format!(
-            "运行 {} 失败，请确认已安装并在 PATH 中",
-            &self.cfg.ytdlp_bin
-        )))?;
+        let output = self
+            .spawn_and_wait(cmd)
+            .await
+            .change_context(AppError::Custom(format!(
+                "运行 {} 失败，请确认已安装并在 PATH 中",
+                &self.cfg.ytdlp_bin
+            )))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -427,7 +441,10 @@ impl YouTubeDownloader {
         }
         info!("运行: {}", redact_process_debug(&cmd));
         // BUG-07：同上，stop() 可主动 kill ytarchive 子进程。
-        let output = self.spawn_and_wait(cmd).await.change_context(AppError::Unknown)?;
+        let output = self
+            .spawn_and_wait(cmd)
+            .await
+            .change_context(AppError::Unknown)?;
         if !output.status.success() {
             bail!(AppError::Custom(format!(
                 "ytarchive 执行失败: {}",
@@ -513,7 +530,11 @@ mod tests {
     #[tokio::test]
     async fn stop_kills_long_running_ytdlp_child() {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join(if cfg!(windows) { "yt-dlp.cmd" } else { "yt-dlp" });
+        let script = dir.path().join(if cfg!(windows) {
+            "yt-dlp.cmd"
+        } else {
+            "yt-dlp"
+        });
         #[cfg(windows)]
         let source = "@echo off\r\nping -n 30 127.0.0.1 >nul\r\nexit /b 0\r\n".to_string();
         #[cfg(not(windows))]
