@@ -60,3 +60,10 @@ BSD-3-Clause、ISC、Unlicense 等 MIT 兼容的宽松许可（详见本报告�
 无 GPL / AGPL / MPL / EPL。本项目未 vendor 这些 crate 的源码副本，
 其版权与许可声明由各自发布物携带，无需在仓库内新增署名文件。
 若后续将任一 crate 源码 vendored 进本仓库，须同步补入其许可原文。
+
+## 本次整理核实（遗留 Next.js 前端移除）
+
+原遗留 Next.js 前端（app/ui、app/(app)、app/(auth) 等非编辑器部分）已移除；
+其使用的 Semi UI（@douyinfe/semi-ui、@douyinfe/semi-icons）既未出现在本 NOTICE 原文清单，
+也未以源码副本 vendored 进本仓库，随上述目录删除后不再随本项目分发，故此处无需新增或保留其许可条目。
+编辑器运行时已迁至 `editor-runtime/`，第 5 节 Uncut 与第 6 节 three.js 的声明义务按实际剩余内容继续有效。

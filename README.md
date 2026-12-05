@@ -317,12 +317,13 @@ biliup season sort <小节ID> <episode ID>...       # 列出的稿件按顺序�
 
 ### 架构概览
 
-Rust后端 + 精简 Python 包 + Next.js前端的混合架构。
+Rust后端 + Vue 3 Web 前端 + 原生 MiniApp + 独立编辑器运行时的混合架构。
 
 ```mermaid
 graph TB
     subgraph "🌐 前端层"
-        UI[Next.js Web界面<br/>React + TypeScript<br/>Semi UI组件库]
+        WEB[Vue 3 Web 前端<br/>web/<br/>Vite + Naive UI]
+        MINIAPP[原生 MiniApp<br/>miniapp-plugin/<br/>录制 / 直播工具]
     end
 
     subgraph "⚡ Rust后端服务"
@@ -350,7 +351,8 @@ graph TB
         LLM[OpenAI 兼容 API<br/>可选]
     end
 
-    UI --> CLI
+    WEB --> CLI
+    MINIAPP --> CLI
     CLI --> CORE & DANMAKU & FLEET & AUTOCLIP
     CLI --> DB & FILES
     FLEET --> FLEETDB
@@ -365,7 +367,7 @@ graph TB
     classDef py fill:#e8f5e8
     classDef data fill:#fff3e0
     classDef ext fill:#ffebee
-    class UI ui
+    class WEB,MINIAPP ui
     class CLI,FLEET,AUTOCLIP,CORE,DANMAKU,GEARS rust
     class PYAPI py
     class DB,FLEETDB,FILES data
@@ -383,17 +385,19 @@ graph TB
 | `crates/biliup-cli/fleet_migrations` | Fleet 库 `fleet.sqlite3` 迁移（1–7） |
 | `crates/danmaku` | 弹幕客户端：多平台协议解析与 XML 输出 |
 | `crates/stream-gears` | PyO3 基础 API 绑定，不依赖服务端 |
-| `app`、`public` | Next.js WebUI 源码；`npm run build` 产物输出到 `out/` 并由后端内嵌 |
+| `web` | Vue 3 + Vite Web 前端（Naive UI）；`npm run build` 产物输出到 `out/` 并由后端内嵌 |
+| `miniapp-plugin` | 原生 MiniApp Node 壳，不依赖托管 MCP / Agent 协同层 |
+| `editor-runtime` | 独立编辑器内核（两个 esbuild 入口），由 `scripts/prepare-editor.mjs` 打包到 `public/editor-workers/` 与 `resources/editor/` |
 | `tauri-app` | Windows 桌面端（Tauri，进程内运行 biliup 服务） |
 
 </details>
 
 ### frontend
 
-1. 确保 Node.js 版本 ≥ 20.9（Next.js 16 要求）；前端为 Next.js 16 / React 19 / TypeScript 6 / Semi UI
-2. 安装依赖：`npm i`
-3. 启动开发服务器：`npm run dev`
-4. 访问：`http://localhost:3000`
+1. 前端基于 Vue 3 + Vite + Naive UI（位于 `web/`），需 Node.js ≥ 20.9
+2. 安装依赖：`npm --prefix web install`
+3. 启动开发服务器：`npm run dev`（转发到 `web/`）
+4. 访问：`http://localhost:5173`
 
 ### Python
 

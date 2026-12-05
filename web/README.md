@@ -12,7 +12,7 @@ biliup/
 ├── web/               # 新前端（本目录）
 ├── out/               # 前端构建产物，rust-embed 会编进二进制
 ├── tauri-app/         # Tauri 桌面壳（进程内启动 biliup 服务）
-├── app/               # 原 Next.js 前端，仅作参考，不参与构建
+├── editor-runtime/    # 独立编辑器内核，由 scripts/prepare-editor.mjs 打包，不参与 Web 前端构建
 └── package.json       # 根脚本：dev/build 转发到 web/
 ```
 
