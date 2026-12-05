@@ -190,8 +190,21 @@ pub async fn add_streamer(
 /// 整体覆盖保存主播，并用新设置重建它的监控。暂停状态独立于表单保存，重建时恢复。
 pub async fn update_streamer(
     services: &ServiceRegister,
-    streamer: LiveStreamer,
+    mut streamer: LiveStreamer,
 ) -> AppResult<LiveStreamer> {
+    // BUG-08：与 add_streamer 一致，写库前必须过 scheme 白名单校验，
+    // 否则可绕过 canonicalize_url 把 javascript:/file: 等非流地址写进库并交给下载器。
+    match canonicalize_url(services, &streamer.url, &streamer.remark).await {
+        UrlResolution::Keep => {}
+        UrlResolution::Canonical(url) => {
+            streamer.url = url;
+        }
+        UrlResolution::Rejected(reason) => {
+            return Err(Report::new(AppError::Custom(format!(
+                "主播地址不受支持: {reason}"
+            ))));
+        }
+    }
     let streamer = streamer
         .update_all_fields(&services.pool)
         .await
@@ -676,6 +689,21 @@ mod tests {
         let rooms = f.services.managers.get_rooms().await;
         assert_eq!(rooms.len(), 1);
         assert_eq!(rooms[0].live_streamer.remark, "新备注");
+    }
+
+    /// BUG-08：update 不能绕过 add 的 URL scheme 白名单校验。
+    #[tokio::test]
+    async fn updating_streamer_rejects_disallowed_url_scheme() {
+        let f = fixture().await;
+        let added = add_streamer(&f.services, insert("https://stuck.example/1"))
+            .await
+            .unwrap();
+        let edited = LiveStreamer {
+            url: "javascript:alert(1)".to_string(),
+            ..added.clone()
+        };
+        assert!(update_streamer(&f.services, edited).await.is_err());
+        assert_eq!(saved(&f.services.pool, added.id).await.unwrap().url, added.url);
     }
 
     /// 保存设置不能清掉暂停状态，改个备注后仍保持暂停。

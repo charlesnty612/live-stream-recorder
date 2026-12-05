@@ -1,4 +1,4 @@
-use crate::cli::{AppError, AppResult, construct_headers};
+use crate::cli::{AppError, AppResult, construct_headers, escape_strftime, sanitize_filename};
 use biliup::client::{FIRST_CONNECT_TIMEOUT, StatelessClient};
 use biliup::downloader::flv_parser::{
     SoundFormat, TagData, aac_audio_packet_header, header, script_data, tag_data, tag_header,
@@ -75,6 +75,14 @@ pub async fn download(
     }
 }
 
+/// 把远端可控的 title 安全代入输出模板（BUG-09：CLI 路径穿越 / strftime 注入）。
+/// title 来自远端直播间，可含 `../` 或 `%`；先转义 strftime 占位符再清洗非法字符，
+/// 避免写文件到任意目录或被 chrono/ffmpeg 当成日期占位符展开。
+fn render_output_template(output: &str, title: &str) -> String {
+    let safe_title = sanitize_filename(&escape_strftime(title));
+    output.replace("{title}", &safe_title)
+}
+
 async fn download_stream(
     url: &str,
     headers: &std::collections::HashMap<String, String>,
@@ -82,7 +90,7 @@ async fn download_stream(
     output: &str,
     segmentable: Segmentable,
 ) -> AppResult<()> {
-    let output = output.replace("{title}", title);
+    let output = render_output_template(output, title);
     let headers = construct_headers(headers).map_err(|err| Report::new(AppError::Custom(err)))?;
     let mut client = StatelessClient::new(headers.clone(), None);
     client.headers = headers;
@@ -299,6 +307,17 @@ mod tests {
         data.extend_from_slice(payload);
         data.extend_from_slice(&(11 + payload.len() as u32).to_be_bytes());
         data
+    }
+
+    #[test]
+    fn render_output_template_sanitizes_remote_title() {
+        // 路径穿越：远端 title 里的 / 被替换成 _，不再有路径分隔符。
+        let out = render_output_template("/data/{title}/part.flv", "../../etc/passwd");
+        assert_eq!(out, "/data/.._.._etc_passwd/part.flv");
+        assert!(!out.contains("../../"));
+        // strftime 注入：% 被转义成 %%，不会被展开成日期。
+        let out = render_output_template("{title}.flv", "100%_live_%d");
+        assert_eq!(out, "100%%_live_%%d.flv");
     }
 
     #[test]

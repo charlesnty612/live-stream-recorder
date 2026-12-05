@@ -147,14 +147,14 @@ pub(crate) fn path_with_suffix(base: &str, suffix: &str) -> PathBuf {
 /// 模板随后交给 chrono / ffmpeg `-strftime` / mesio 展开，三者都把 `%%` 还原成 `%`。
 /// 不转义的话，标题里的 `%d` 会变成日期；`50% off`、结尾的 `100%` 这类不认识的占位符
 /// 更会让 chrono 的格式化报错，`to_string()` 直接 panic，录制或投稿任务随之崩掉。
-fn escape_strftime(text: &str) -> String {
+pub fn escape_strftime(text: &str) -> String {
     text.replace('%', "%%")
 }
 
 /// 非法字符清洗（最小可用实现）
 /// - 替换常见非法字符为 '_'；去掉末尾空格与点（Windows 兼容）
 /// - 保留 '%'，以便 strftime 能正常工作
-fn sanitize_filename(name: &str) -> String {
+pub fn sanitize_filename(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {
         match ch {

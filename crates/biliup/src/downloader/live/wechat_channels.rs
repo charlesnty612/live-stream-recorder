@@ -94,6 +94,26 @@ pub fn host_is_wechat(host: &str) -> bool {
         .any(|entry| host == *entry || host.ends_with(&format!(".{entry}")))
 }
 
+/// 校验 oneshot 内层流地址是否为允许探测/录制的目标（BUG-04：防 SSRF）。
+/// 内层 `u=` 来自不可信的用户提交：必须限定 http/https + 视频号域名白名单，
+/// 且拒绝任何 IP 字面量（白名单只有域名，裸 IP 一律不允许，覆盖回环/私网/链路本地/元数据）。
+pub fn oneshot_stream_url_allowed(stream_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(stream_url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    // 裸 IP 字面量（含 IPv4/IPv6）不在域名白名单语义内，一律拒绝。
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    host_is_wechat(host)
+}
+
 /// 判断流地址是否 HLS：扩展名为 m3u8，或 path/query 含 m3u8/hls 线索。
 fn stream_url_is_hls(url: &str) -> bool {
     if let Some(ext) = media_ext_from_url(url) {
@@ -135,7 +155,8 @@ impl LivePlugin for WechatChannels {
 
     fn matches(&self, url: &str) -> bool {
         if is_oneshot(url) {
-            return true;
+            return decode_oneshot(url)
+                .is_some_and(|target| oneshot_stream_url_allowed(&target.stream_url));
         }
         let Ok(parsed) = Url::parse(url) else {
             return false;
@@ -167,6 +188,11 @@ impl LivePlugin for WechatChannels {
         let (stream_url, encoded_title, encoded_name) = if is_oneshot(&request.url) {
             let target = decode_oneshot(&request.url)
                 .ok_or_else(|| LiveError::custom("微信视频号一次性直播地址解析失败"))?;
+            if !oneshot_stream_url_allowed(&target.stream_url) {
+                return Err(LiveError::custom(
+                    "微信视频号一次性直播地址指向非白名单目标".to_string(),
+                ));
+            }
             (target.stream_url, target.title, target.name)
         } else {
             (request.url.clone(), None, None)
@@ -287,18 +313,20 @@ mod tests {
         }
 
         // `wxchannel-stream:` 是合法绝对 URL：scheme 命中但缺 u，
-        // 故 is_oneshot/matches 为真，解码则因缺流地址返回 None。
+        // 故 is_oneshot 为真，解码因缺流地址返回 None。
+        // BUG-04：matches 对 oneshot 校验内层地址，缺 u 应拒绝（安全收紧）。
         let bare = "wxchannel-stream:";
         assert!(decode_oneshot(bare).is_none(), "decode_oneshot({bare:?})");
         assert!(is_oneshot(bare), "is_oneshot({bare:?})");
-        assert!(WechatChannels::new().matches(bare), "matches({bare:?})");
+        assert!(!WechatChannels::new().matches(bare), "matches({bare:?})");
 
         // 无效百分号序列经 Url::query_pairs 做 lossy 解码后 u 仍在、内容失真。
         let lossy = "wxchannel-stream://live?u=%FF%FE";
         let decoded = decode_oneshot(lossy).expect("lossy 地址仍应解出 OneshotTarget");
         assert!(decoded.stream_url.contains('\u{FFFD}'), "{decoded:?}");
         assert!(is_oneshot(lossy), "is_oneshot({lossy:?})");
-        assert!(WechatChannels::new().matches(lossy), "matches({lossy:?})");
+        // BUG-04：内层地址非法时 matches 必须拒绝（安全收紧）。
+        assert!(!WechatChannels::new().matches(lossy), "matches({lossy:?})");
     }
 
     #[test]
@@ -306,6 +334,28 @@ mod tests {
         assert!(is_oneshot(&encode_oneshot("https://x/flv", None, None)));
         assert!(!is_oneshot("https://finder.video.qq.com/live/abc.flv"));
         assert!(!is_oneshot("garbage"));
+    }
+
+    #[test]
+    fn oneshot_ssrf_targets_rejected() {
+        // BUG-04：内层 u= 指向元数据/回环/私网/非白名单域名/file scheme 一律拒绝。
+        for u in [
+            "wxchannel-stream://live?u=http%3A%2F%2F169.254.169.254%2Flatest%2Fmeta-data",
+            "wxchannel-stream://live?u=http%3A%2F%2F127.0.0.1%3A8080%2Fa.flv",
+            "wxchannel-stream://live?u=http%3A%2F%2F192.168.1.1%2Fa.flv",
+            "wxchannel-stream://live?u=https%3A%2F%2Fevil.example%2Fa.flv",
+            "wxchannel-stream://live?u=file%3A%2F%2F%2Fetc%2Fpasswd",
+            "wxchannel-stream://live?u=https%3A%2F%2Fvideo.qq.com.evil.com%2Fa.flv",
+        ] {
+            let target = decode_oneshot(u).expect("oneshot 应能解出内层地址");
+            assert!(
+                !oneshot_stream_url_allowed(&target.stream_url),
+                "SSRF 目标未被拦截: {u}"
+            );
+            assert!(!WechatChannels::new().matches(u), "matches({u})");
+        }
+        assert!(oneshot_stream_url_allowed("https://finder.video.qq.com/live/a.flv"));
+        assert!(oneshot_stream_url_allowed("https://liveplay.myqcloud.com/a.flv"));
     }
 
     #[test]
@@ -322,7 +372,8 @@ mod tests {
     #[test]
     fn matches_flv_m3u8_and_query_hints() {
         let plugin = WechatChannels::new();
-        assert!(plugin.matches(&encode_oneshot("https://x/flv", None, None)));
+        // BUG-04：oneshot 内层必须是白名单域名，占位 URL 改用视频号域名。
+        assert!(plugin.matches(&encode_oneshot("https://finder.video.qq.com/x.flv", None, None)));
         assert!(plugin.matches("https://finder.video.qq.com/live/abc.flv"));
         assert!(plugin.matches("https://channels.weixin.qq.com/live/a.M3U8?token=1"));
         assert!(plugin.matches("https://video.qq.com/live?protocol=hls&id=1"));

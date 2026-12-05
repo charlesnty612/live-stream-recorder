@@ -12,7 +12,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use biliup::downloader::live::{
-    DEFAULT_WHITELIST, LivePlugin, WechatChannels, encode_oneshot, is_oneshot,
+    DEFAULT_WHITELIST, LivePlugin, WechatChannels, decode_oneshot, encode_oneshot, is_oneshot,
+    oneshot_stream_url_allowed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -118,7 +119,14 @@ pub(crate) fn resolve_record_target(
         }
         None => {
             let url = request.url.as_deref().ok_or(RecordTargetError::InvalidUrl)?;
-            if !is_oneshot(url) && !WechatChannels::new().matches(url) {
+            // BUG-04：oneshot 不能只看 scheme 放行——内层 u= 必须过白名单校验。
+            if is_oneshot(url) {
+                let target =
+                    decode_oneshot(url).ok_or(RecordTargetError::InvalidUrl)?;
+                if !oneshot_stream_url_allowed(&target.stream_url) {
+                    return Err(RecordTargetError::InvalidUrl);
+                }
+            } else if !WechatChannels::new().matches(url) {
                 return Err(RecordTargetError::InvalidUrl);
             }
             (url.to_string(), request.title.clone(), request.name.clone())

@@ -83,6 +83,13 @@ top = false
 - 🔧 [Batch 0 / BUG-10] 数据库恢复在覆写前把目标目录既有 `*.sqlite3*`（含残留 `-wal`/`-shm`）移入带时间戳的回滚备份，避免失败升级遗留 WAL 重放到旧主库造成损坏。
 - 🔧 [Batch 0 / BUG-11] 发布工作流 `prepare` job 的 checkout 改用 `steps.release.outputs.sha`，修复自引用 `needs.prepare.outputs.sha` 恒空导致补发历史 tag 时检出错误分支。
 - 💡 [Batch 0] 新增 `npm/tests/miniapp-batch0.test.cjs` 回归套件（10 项），覆盖以上 5 个 P0 缺陷；反向突变验证基线 9 红/1 通过（唯一基线通过项为「白名单内扩展名签发 token」正向测试）、恢复后 10 绿。
+- 🔧 [Batch 1 / BUG-04] 微信视频号 oneshot 内层直播地址新增 http/https + 域名白名单 + 非 IP 字面量校验，堵住构造 oneshot 跳转内网/文件的 SSRF；capture 入口同步校验。注：仅字符串层/首跳 host 校验，reqwest 默认重定向下 302 跳内网未拦，方案要求的每跳复核 + DNS pinning 尚未实现。
+- 🔧 [Batch 1 / BUG-05] 抖音短链跳转只跟随 `v.douyin.com` / `v-*.douyin.com` 官方域名，移除任意 http(s) fallback；同站点跳转至非抖音站的 SSRF 面收窄。每跳重定向复核仍未实现。
+- 🔧 [Batch 1 / BUG-06] ffmpeg 录制 `wait_and_join_stderr` 改 `try_wait()` 轮询、短暂持锁，`stop()` 先探测进程是否已退出再决定 kill，消除「进程自然结束时 stop 永久阻塞」的死锁，并让 stop 幂等。
+- 🔧 [Batch 1 / BUG-07] ytdlp/ytarchive 进程句柄改为可共享持有，`stop()` 主动 kill 长任务子进程；stdout/stderr 收集与 `try_wait()` 轮询拆到独立任务，避免独占 Child 导致无法中止。
+- 🔧 [Batch 1 / BUG-08 部分] `update_streamer` 写库前统一走 URL scheme 白名单校验，拒绝 `javascript:`/`file:` 等非流地址入库；`--` 参数终止符、Header CRLF 过滤与 `add_room` 失败回滚仍未实现。
+- 🔧 [Batch 1 / BUG-09] CLI 下载把远端 title 代入输出模板前先转义 strftime 占位符并清洗路径非法字符，避免 title 含 `../` 写文件到任意目录或含 `%` 让 chrono/ffmpeg 展开崩坏。
+- 💡 [Batch 1] 新增 BUG-04/05/06/07/08/09 内联 Rust 回归测试，逐项反向突变验证（缺陷版变红、恢复后变绿）；全门禁 `gates.mjs --full` 14/14 PASS，前端 typecheck 与 MiniApp 构建通过。
 
 ## 1.2.1
 **Full Changelog**:[v1.2.0...v1.2.1](https://github.com/biliup/biliup/compare/v1.2.0...v1.2.1)

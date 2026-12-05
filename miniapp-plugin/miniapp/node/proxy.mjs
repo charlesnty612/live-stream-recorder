@@ -148,9 +148,10 @@ export function createProxy(deps) {
     createReadStream(file).pipe(res);
   }
 
-  // 控制接口纵深防御（BUG-02/03）：宿主守卫之外再校验回环 Host + 同源 Origin。
-  // 宿主运行时已对所有 node:http 服务装请求守卫（/__mavis/ 401/204 探测），
-  // 本层只做不依赖宿主的第二道闸；不引入前端无法提供的 bridge token（会破坏功能）。
+  // 控制接口纵深防御（BUG-02/03）：回环 Host + 严格同源 Origin。
+  // 官方文档声称宿主在所有 node:http 服务前装请求守卫（/__mavis/ 401/204 探测），
+  // 但本会话未探针实测（见 HANDOFF 限制 5）；本层不依赖该声称，独立生效。
+  // 不引入 bridge token：依据该文档声称与宿主安全模型冲突，且前端无可用令牌。
   function isLoopbackControl(req) {
     const rawHost = (req.headers.host || '').toLowerCase();
     const host = rawHost.replace(/:\d+$/, '');

@@ -14,7 +14,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{fs, time::timeout};
+use tokio::{fs, io::AsyncReadExt, sync::RwLock, time::timeout};
 use tracing::{info, warn};
 
 #[derive(Clone, Debug)]
@@ -98,6 +98,8 @@ impl Default for DownloadConfig {
 pub struct YouTubeDownloader {
     cfg: DownloadConfig,
     stopped: Arc<AtomicBool>,
+    /// BUG-07：活跃子进程句柄，stop() 借此 kill，避免 cmd.output().await 期间无法中断。
+    process_handle: Arc<RwLock<Option<tokio::process::Child>>>,
 }
 
 impl YouTubeDownloader {
@@ -105,6 +107,7 @@ impl YouTubeDownloader {
         Self {
             cfg,
             stopped: Arc::new(AtomicBool::new(false)),
+            process_handle: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -125,6 +128,7 @@ impl YouTubeDownloader {
         let downloader = Self {
             cfg,
             stopped: self.stopped.clone(),
+            process_handle: self.process_handle.clone(),
         };
         let paths = downloader.run().await?;
         if downloader.stopped.load(Ordering::Relaxed) {
@@ -159,7 +163,59 @@ impl YouTubeDownloader {
 
     pub async fn stop(&self) -> AppResult<()> {
         self.stopped.store(true, Ordering::Relaxed);
+        // BUG-07：置标志不够——cmd.output().await 会一直等子进程，必须主动 kill。
+        let mut handle = self.process_handle.write().await;
+        if let Some(child) = handle.as_mut() {
+            match child.try_wait().change_context(AppError::Unknown)? {
+                Some(_) => return Ok(()),
+                None => {
+                    child.kill().await.change_context(AppError::Unknown)?;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// spawn 子进程并等待其退出，期间由 stop() 通过 process_handle kill。
+    /// stdout/stderr 交给独立 task 收集，避免管道写满阻塞子进程（等价原 cmd.output()）。
+    async fn spawn_and_wait(&self, mut cmd: tokio::process::Command) -> AppResult<std::process::Output> {
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().change_context(AppError::Unknown)?;
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        let out_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut s) = stdout {
+                let _ = s.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let err_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut s) = stderr {
+                let _ = s.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        *self.process_handle.write().await = Some(child);
+        // 轮询 try_wait：每次短暂持锁即释放，给 stop() 拿锁 kill 的窗口。
+        let status = loop {
+            let mut h = self.process_handle.write().await;
+            let Some(c) = h.as_mut() else { break None; };
+            let r = c.try_wait().change_context(AppError::Unknown)?;
+            match r {
+                Some(s) => { h.take(); break Some(s); }
+                None => { drop(h); tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
+            }
+        };
+        let Some(status) = status else {
+            bail!(AppError::Custom("Process handle not found".to_string()));
+        };
+        Ok(std::process::Output {
+            status,
+            stdout: out_task.await.unwrap_or_default(),
+            stderr: err_task.await.unwrap_or_default(),
+        })
     }
 
     /// yt-dlp 的 `--format` 取值。
@@ -262,7 +318,8 @@ impl YouTubeDownloader {
         }
 
         info!("运行: {}", redact_process_debug(&cmd));
-        let output = cmd.output().await.change_context(AppError::Custom(format!(
+        // BUG-07：用 spawn_and_wait 替代 cmd.output().await，stop() 可主动 kill 子进程。
+        let output = self.spawn_and_wait(cmd).await.change_context(AppError::Custom(format!(
             "运行 {} 失败，请确认已安装并在 PATH 中",
             &self.cfg.ytdlp_bin
         )))?;
@@ -355,7 +412,8 @@ impl YouTubeDownloader {
             return Ok(Vec::new());
         }
         info!("运行: {}", redact_process_debug(&cmd));
-        let output = cmd.output().await.change_context(AppError::Unknown)?;
+        // BUG-07：同上，stop() 可主动 kill ytarchive 子进程。
+        let output = self.spawn_and_wait(cmd).await.change_context(AppError::Unknown)?;
         if !output.status.success() {
             bail!(AppError::Custom(format!(
                 "ytarchive 执行失败: {}",
@@ -435,6 +493,44 @@ fn completed_paths(reported: &str) -> AppResult<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-07：stop() 必须主动 kill 子进程，否则 cmd.output().await 会一直等，
+    /// 暂停/删除房间卡满 30 秒且子进程继续拉流写盘。
+    #[tokio::test]
+    async fn stop_kills_long_running_ytdlp_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join(if cfg!(windows) { "yt-dlp.cmd" } else { "yt-dlp" });
+        #[cfg(windows)]
+        let source = "@echo off\r\nping -n 30 127.0.0.1 >nul\r\nexit /b 0\r\n".to_string();
+        #[cfg(not(windows))]
+        let source = "#!/bin/sh\nsleep 30\nexit 0\n".to_string();
+        fs::write(&script, source).await.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .await
+                .unwrap();
+        }
+        let downloader = Arc::new(YouTubeDownloader::new(DownloadConfig {
+            ytdlp_bin: script.to_string_lossy().into_owned(),
+            webpage_url: "https://example.invalid/video".into(),
+            working_dir: dir.path().join("output"),
+            ..Default::default()
+        }));
+        let d = downloader.clone();
+        let run = tokio::spawn(async move { d.run_ytdlp().await });
+        // 等子进程 spawn 并登记句柄。
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), downloader.stop())
+            .await
+            .expect("stop() 不应被阻塞")
+            .expect("stop ok");
+        // 子进程被 kill 后 run_ytdlp 必须退出（不再等满 30 秒）。
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), run)
+            .await
+            .expect("run_ytdlp 应在 stop 后退出");
+    }
 
     #[tokio::test]
     async fn download_exit_never_deletes_leftover_media() {

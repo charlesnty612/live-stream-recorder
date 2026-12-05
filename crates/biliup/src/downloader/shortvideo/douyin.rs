@@ -289,8 +289,12 @@ fn cookie_from_headers(headers: &reqwest::header::HeaderMap, name: &str) -> Opti
     None
 }
 
+/// 抖音短链主机名：严格 `v.douyin.com` 或 `v-*.douyin.com`（BUG-05：防 SSRF）。
+fn is_douyin_short_host(host: &str) -> bool {
+    host == "v.douyin.com" || (host.starts_with("v-") && host.ends_with(".douyin.com"))
+}
+
 pub fn extract_url(input: &str) -> Option<String> {
-    let mut fallback = None;
     for raw in input.split_whitespace() {
         let trimmed = raw.trim_matches(|c: char| {
             matches!(
@@ -315,11 +319,9 @@ pub fn extract_url(input: &str) -> Option<String> {
         if is_douyin {
             return Some(trimmed.to_string());
         }
-        if fallback.is_none() {
-            fallback = Some(trimmed.to_string());
-        }
+        // BUG-05：不再把任意 http(s) URL 当 fallback，否则 v.attacker.com 之类会触发 SSRF。
     }
-    fallback
+    None
 }
 
 pub async fn resolve_aweme_id(client: &reqwest::Client, url: &str) -> Result<String, String> {
@@ -329,7 +331,8 @@ pub async fn resolve_aweme_id(client: &reqwest::Client, url: &str) -> Result<Str
         .unwrap_or_default()
         .to_ascii_lowercase();
     let mut final_url = url.to_string();
-    if host.starts_with("v.") || host.starts_with("v-") {
+    // BUG-05：只有抖音官方短链域名才跟随跳转，v.attacker.com 不再发请求。
+    if is_douyin_short_host(&host) {
         let response = client
             .get(url)
             .header(USER_AGENT, UA)
@@ -611,6 +614,31 @@ mod tests {
     fn extracts_douyin_url_from_share_text() {
         let text = "7.43 复制打开抖音，看看【作者的作品】 https://v.douyin.com/abcDEF/ 复制此链接";
         assert_eq!(extract_url(text).as_deref(), Some("https://v.douyin.com/abcDEF/"));
+    }
+
+    #[test]
+    fn bug05_extract_url_rejects_non_douyin_fallback() {
+        // BUG-05：非抖音域名不再作为 fallback 返回（原实现会放行 v.attacker.com 触发 SSRF）。
+        assert_eq!(extract_url("https://v.attacker.com/x"), None);
+        assert_eq!(extract_url("https://v.evil.com/abc 分享文本"), None);
+        // 抖音官方域名仍正常提取。
+        assert_eq!(
+            extract_url("打开 https://v.douyin.com/abcDEF/ 看看").as_deref(),
+            Some("https://v.douyin.com/abcDEF/")
+        );
+        assert_eq!(
+            extract_url("https://www.douyin.com/video/123").as_deref(),
+            Some("https://www.douyin.com/video/123")
+        );
+    }
+
+    #[test]
+    fn bug05_only_official_short_hosts_follow_redirect() {
+        assert!(is_douyin_short_host("v.douyin.com"));
+        assert!(is_douyin_short_host("v-abc.douyin.com"));
+        assert!(!is_douyin_short_host("v.attacker.com"));
+        assert!(!is_douyin_short_host("v-douyin.com.evil.com"));
+        assert!(!is_douyin_short_host("v.iesdouyin.com.attacker.com"));
     }
 
     #[test]

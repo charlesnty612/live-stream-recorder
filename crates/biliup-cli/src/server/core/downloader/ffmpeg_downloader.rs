@@ -398,12 +398,18 @@ impl FfmpegDownloader {
 
     pub(crate) async fn stop(&self) -> AppResult<()> {
         let mut handle = self.process_handle.write().await;
-        if let Some(child) = &mut *handle {
-            child.kill().await.change_context(AppError::Unknown)?;
+        if let Some(child) = handle.as_mut() {
+            // BUG-06 幂等加固：先 try_wait 确认是否已退出。已退出就直接返回 Ok，
+            // 不对死进程调 kill()（部分平台 kill 已退出进程会报 InvalidInput，
+            // 把「没什么可停」从 Ok 变成 Err，误报暂停/删除房间失败）。
+            match child.try_wait().change_context(AppError::Unknown)? {
+                Some(_) => return Ok(()),
+                None => {
+                    child.kill().await.change_context(AppError::Unknown)?;
+                }
+            }
         }
-        // 没有进程可停（探测阶段、已退出）是正常情况，幂等返回 Ok：
-        // 以前这里报 "Process handle not found"，「没什么可停」被当成失败，
-        // 同一次停止在 HA 路径只 warn、在 change_status 里记 error。
+        // 没有进程可停（探测阶段、句柄已清空）是正常情况，幂等返回 Ok。
         Ok(())
     }
 
@@ -462,12 +468,25 @@ async fn wait_and_join_stderr(
     process_handle: &RwLock<Option<tokio::process::Child>>,
     stderr_task: tokio::task::JoinHandle<()>,
 ) -> AppResult<ExitStatus> {
-    let status = {
+    // BUG-06：绝不能持有 process_handle 写锁跨越 child.wait().await——
+    // 那会让 stop() 永久卡在写锁上（暂停/删除房间/退出全死锁）。
+    // 改为 try_wait() 轮询：每次只短暂持锁，立刻释放，stop() 得以在间隙里 kill 子进程；
+    // 子进程被 kill 后下一次 try_wait 立即返回状态，轮询自然收敛。
+    let status = loop {
         let mut handle = process_handle.write().await;
-        if let Some(mut child) = handle.take() {
-            child.wait().await.change_context(AppError::Unknown)?
-        } else {
+        let Some(child) = handle.as_mut() else {
             bail!(AppError::Custom("Process handle not found".to_string()));
+        };
+        let result = child.try_wait().change_context(AppError::Unknown)?;
+        match result {
+            Some(status) => {
+                handle.take();
+                break status;
+            }
+            None => {
+                drop(handle); // 关键：释放锁再 sleep，给 stop() 拿锁的窗口
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
         }
     };
     let _ = stderr_task.await;
@@ -499,6 +518,74 @@ mod tests {
             ]);
             cmd
         }
+    }
+
+    /// BUG-06 幂等契约：stop() 对已自然退出的子进程必须返回 Ok（不能因 kill 报错
+    /// 把暂停/删除房间从 Ok 变成 Err）。try_wait 轮询改变了句柄清空时机，本测试锁住该语义。
+    #[tokio::test]
+    async fn stop_is_idempotent_on_already_exited_child() {
+        let downloader = external();
+        let mut cmd = tokio::process::Command::new(
+            if cfg!(windows) { "cmd" } else { "sh" },
+        );
+        if cfg!(windows) {
+            cmd.args(["/C", "exit /b 0"]);
+        } else {
+            cmd.args(["-c", "exit 0"]);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = cmd.spawn().expect("spawn short-lived child");
+        *downloader.process_handle.write().await = Some(child);
+        // 确保子进程已自然退出（不经过 wait_and_join_stderr，句柄仍留在 process_handle）。
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        downloader.stop().await.expect("对已退出进程 stop 应幂等返回 Ok");
+    }
+
+    /// BUG-06：wait_and_join_stderr 若持写锁跨越 child.wait()，stop() 会永久死锁。
+    /// 本测试锁住语义：即便等待协程正在等子进程，stop() 仍须在 2 秒内返回。
+    fn long_sleep_command() -> tokio::process::Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/C", "ping -n 30 127.0.0.1 >nul"]);
+            cmd
+        }
+        #[cfg(unix)]
+        {
+            let mut cmd = tokio::process::Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_does_not_deadlock_while_wait_and_join_stderr_holds_child() {
+        let downloader = external();
+        let mut cmd = long_sleep_command();
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let child = cmd.spawn().expect("spawn sleeper");
+        {
+            let mut h = downloader.process_handle.write().await;
+            *h = Some(child);
+        }
+        let stderr_task = tokio::spawn(async {});
+        let ph = downloader.process_handle.clone();
+        let join = tokio::spawn(async move { wait_and_join_stderr(&ph, stderr_task).await });
+        // 给等待协程时间拿到写锁并进入 child.wait()。
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), downloader.stop())
+            .await
+            .expect("stop() 不应被 wait_and_join_stderr 的写锁卡死")
+            .expect("stop ok");
+        tokio::time::timeout(std::time::Duration::from_secs(2), join)
+            .await
+            .expect("wait_and_join_stderr 应在 stop 后退出")
+            .unwrap();
     }
 
     #[tokio::test]

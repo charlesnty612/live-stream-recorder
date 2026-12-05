@@ -56,7 +56,7 @@ pub use twitcasting::Twitcasting;
 pub use twitch::{Twitch, TwitchVideos};
 pub use wechat_channels::{
     OneshotTarget, WechatChannels, decode_oneshot, encode_oneshot, host_is_wechat, is_oneshot,
-    DEFAULT_WHITELIST, ONESHOT_PLATFORM, ONESHOT_SCHEME,
+    oneshot_stream_url_allowed, DEFAULT_WHITELIST, ONESHOT_PLATFORM, ONESHOT_SCHEME,
 };
 pub use youtube::Youtube;
 pub use yy::YY;
