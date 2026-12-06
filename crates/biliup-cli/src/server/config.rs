@@ -626,7 +626,7 @@ pub fn default_segment_time() -> Option<String> {
 
 /// 默认过滤阈值：20MB
 fn default_filtering_threshold() -> u64 {
-    // 阿米巴默认按本地录屏使用：1 MB 以下才当碎片丢弃。
+    // 本工具默认按本地录屏使用：1 MB 以下才当碎片丢弃。
     // 上游默认 20 MB 会把刚开播几分钟的短录像整段删掉。
     1
 }

@@ -87,7 +87,7 @@ function popOut() {
   const needsDraft = state?.modeChangeReloadsPage === true
   if (needsDraft) {
     try {
-      sessionStorage.setItem('amoeba-popout-draft', window.location.hash)
+      sessionStorage.setItem('lsr-popout-draft', window.location.hash)
     } catch {
       // 隐私模式下忽略
     }
@@ -98,7 +98,7 @@ function popOut() {
     .then((next) => {
       if (needsDraft && next.mode !== 'window') {
         try {
-          sessionStorage.removeItem('amoeba-popout-draft')
+          sessionStorage.removeItem('lsr-popout-draft')
         } catch {
           // 忽略
         }
@@ -130,7 +130,7 @@ function connectEvents() {
         if (kind !== 'start' && kind !== 'end' && kind !== 'file' && kind !== 'render') return
         if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
         const title = kind === 'start' ? '直播已开播' : kind === 'render' ? '压制完成' : '录制完成'
-        new Notification(title, { body: payload.text || '阿米巴录播工作台事件通知' })
+        new Notification(title, { body: payload.text || 'Live Stream Recorder 事件通知' })
       } catch {
         // 畸形事件忽略，不影响主流程
       }
@@ -157,10 +157,10 @@ async function handleSignOut() {
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark">
-          <img :src="logo" alt="阿米巴" />
+          <img :src="logo" alt="Live Stream Recorder" />
         </div>
         <div class="brand-text">
-          <div class="brand-name">阿米巴</div>
+          <div class="brand-name">Live Stream Recorder</div>
           <div class="brand-sub">直播录屏助手</div>
         </div>
       </div>
@@ -210,7 +210,7 @@ async function handleSignOut() {
       <header class="topbar">
         <div class="crumb">
           <n-icon :size="15" class="crumb-icon"><PulseOutline /></n-icon>
-          <span class="crumb-root">阿米巴</span>
+          <span class="crumb-root">Live Stream Recorder</span>
           <span class="crumb-sep">/</span>
           <span class="crumb-current">{{ pageTitle }}</span>
         </div>

@@ -2,8 +2,8 @@ import { ref } from 'vue'
 
 export type AppearanceMode = 'host' | 'classic'
 
-const STORAGE_KEY = 'amoeba-appearance-mode'
-export const APPEARANCE_CHANGED_EVENT = 'amoeba-appearance-change'
+const STORAGE_KEY = 'lsr-appearance-mode'
+export const APPEARANCE_CHANGED_EVENT = 'lsr-appearance-change'
 
 function read(): AppearanceMode {
   try {

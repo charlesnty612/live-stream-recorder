@@ -89,8 +89,8 @@ onMounted(async () => {
         <div class="brand">
           <img :src="logo" alt="" class="brand-logo" />
           <div>
-            <div class="brand-name">阿米巴直播录屏助手</div>
-            <div class="brand-en">AMOEBA LIVE RECORDER</div>
+            <div class="brand-name">Live Stream Recorder</div>
+            <div class="brand-en">Live Stream Recorder</div>
           </div>
         </div>
 

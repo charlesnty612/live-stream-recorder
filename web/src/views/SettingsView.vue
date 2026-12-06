@@ -271,7 +271,7 @@ function exportDiagnostics() {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'amoeba-diagnostics.txt'
+  a.download = 'live-stream-recorder-diagnostics.txt'
   a.click()
   URL.revokeObjectURL(url)
 }
@@ -285,7 +285,7 @@ async function sendDiagnosticsToAgent() {
     return
   }
   try {
-    await bridge.host.composer.append('请帮我诊断阿米巴录播工作台的以下问题：\n' + text)
+    await bridge.host.composer.append('请帮我诊断 Live Stream Recorder 的以下问题：\n' + text)
     message.success('已送入输入框，请确认后发送')
   } catch (e) {
     message.error(errorMessage(e))
@@ -295,12 +295,12 @@ async function sendDiagnosticsToAgent() {
 /** ---------- 外观主题偏好 ---------- */
 const appearanceOptions: Array<{ label: string; value: AppearanceMode }> = [
   { label: '跟随宿主（默认）', value: 'host' },
-  { label: '固定阿米巴经典暗色', value: 'classic' },
+  { label: '固定经典暗色', value: 'classic' },
 ]
 
 function updateAppearance(value: AppearanceMode) {
   setAppearance(value)
-  message.success(value === 'classic' ? '已固定阿米巴经典暗色' : '已切换为跟随宿主主题')
+  message.success(value === 'classic' ? '已固定经典暗色' : '已切换为跟随宿主主题')
 }
 
 /** ---------- 系统通知权限引导 ---------- */
@@ -573,7 +573,7 @@ onMounted(() => {
           <span class="sec-icon cyan"><n-icon :size="17"><ColorPaletteOutline /></n-icon></span>
           <div>
             <h2>外观主题偏好</h2>
-            <p>跟随宿主或固定阿米巴经典暗色</p>
+            <p>跟随宿主或固定经典暗色</p>
           </div>
         </header>
         <div class="fields">
@@ -584,7 +584,7 @@ onMounted(() => {
               :options="appearanceOptions"
               @update:value="updateAppearance"
             />
-            <small>「跟随宿主」会实时同步宿主的明暗主题与中英文语言；「固定阿米巴经典暗色」始终使用原版深色主题。</small>
+            <small>「跟随宿主」会实时同步宿主的明暗主题与中英文语言；「固定经典暗色」始终使用原版深色主题。</small>
           </label>
         </div>
       </section>

@@ -1,4 +1,4 @@
-﻿# 构建阿米巴直播录屏助手 Windows 安装包
+﻿# 构建 Live Stream Recorder Windows 安装包
 # 前置：Rust (stable-x86_64-pc-windows-msvc) + Visual Studio Build Tools (C++ 工作负载)
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
 

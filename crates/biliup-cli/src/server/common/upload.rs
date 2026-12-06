@@ -1143,7 +1143,7 @@ pub async fn execute_postprocessor(video_paths: Vec<PathBuf>, ctx: &Context) -> 
     if video_paths.is_empty() {
         return Ok(());
     }
-    // 上游默认在投稿后用 rm 清掉本地录像。阿米巴是本地录屏工具：
+    // 上游默认在投稿后用 rm 清掉本地录像。本工具是本地录屏工具：
     // 没有配置投稿模板时默认保留录像，避免“录完就删”。
     let default: Vec<HookStep> = if ctx.live_streamer().upload_streamers_id.is_some() {
         vec![HookStep::Remove("rm".into())]

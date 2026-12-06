@@ -1,8 +1,8 @@
-# 阿米巴直播录屏助手 · 前端
+# Live Stream Recorder · 前端
 
 基于 [biliup](https://github.com/biliup/biliup) 的 Rust 录制后端二次开发，前端整体重写为 **Vue 3 + Vite + Naive UI**。
 
-产品对外名称：**阿米巴直播录屏助手**（Amoeba Live Recorder）。
+产品对外名称：**Live Stream Recorder**。
 
 ## 目录
 
@@ -76,8 +76,8 @@ cargo fetch
 产物：
 
 ```
-tauri-app/src-tauri/target/release/bundle/nsis/AmoebaRecorder_0.4.1_x64-setup.exe
-tauri-app/src-tauri/target/release/bundle/msi/AmoebaRecorder_0.4.1_x64_en-US.msi
+tauri-app/src-tauri/target/release/bundle/nsis/LiveStreamRecorder_0.4.1_x64-setup.exe
+tauri-app/src-tauri/target/release/bundle/msi/LiveStreamRecorder_0.4.1_x64_en-US.msi
 ```
 
 桌面版默认不启用 Web 认证（`--auth` 关闭），`/v1/me` 返回 `auth_enabled: false`，界面显示「本机用户 / 本机模式」。部署成服务器版时加上 `--auth` 即走登录页。

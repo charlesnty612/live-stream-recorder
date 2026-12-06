@@ -200,7 +200,7 @@ async function sendToAgent() {
     } else {
       lines.push('弹幕密度：暂无可用数据')
     }
-    lines.push('请先调用 amoeba_get_danmaku_density 复核，再用 amoeba_create_clip_task 创建切片草稿。')
+    lines.push('请先复核弹幕密度，再创建切片草稿。')
     await composer.append(lines.join('\n'))
     message.success('已送入输入框，确认后由 Agent 生成切片方案')
   } catch (e) {

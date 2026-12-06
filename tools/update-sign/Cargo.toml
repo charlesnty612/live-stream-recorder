@@ -2,7 +2,7 @@
 name = "update-sign"
 version = "0.1.0"
 edition = "2024"
-description = "Ed25519 signer/verifier for the Amoeba update manifest"
+description = "Ed25519 signer/verifier for the update manifest"
 
 # Standalone workspace: keeps this release tool out of the root workspace lockfile.
 [workspace]

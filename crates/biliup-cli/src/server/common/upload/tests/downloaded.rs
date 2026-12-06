@@ -164,16 +164,16 @@ async fn hook_reports_exact_replacement_and_unrelated_files_are_never_uploaded()
     assert!(before.exists() && unrelated.exists());
 }
 
-/// 缺省后处理的清理契约（阿米巴改过上游行为，必须按本仓产品意图验，不能沿用上游断言）。
+/// 缺省后处理的清理契约（本工具改过上游行为，必须按本仓产品意图验，不能沿用上游断言）。
 ///
-/// 产品意图见 `execute_postprocessor` 注释：阿米巴是本地录屏工具，**没有投稿模板时默认保留录像**，
+/// 产品意图见 `execute_postprocessor` 注释：本工具是本地录屏工具，**没有投稿模板时默认保留录像**，
 /// 只有挂了投稿模板才回落到 `rm`；显式配了 `rm` 才删。此前断言按上游「缺省即删」写，
 /// 所以在提交 21e1ffa「保留本地录像」之后一直是失败状态——是**断言陈旧**，不是清理逻辑坏了。
 ///
 /// 四个分支都覆盖：无模板×无后处理=保留、有模板×无后处理=删、显式 rm=删、Run 不碰文件。
 #[tokio::test]
 async fn default_cleanup_only_happens_when_a_upload_template_exists() {
-    // 分支 1：没有投稿模板、也没有任何后处理 → 保留（阿米巴的核心产品选择）。
+    // 分支 1：没有投稿模板、也没有任何后处理 → 保留（本工具的核心产品选择）。
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path(), None, None).await;
     let video = dir.path().join("video.mp4");
