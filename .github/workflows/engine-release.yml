@@ -1,0 +1,81 @@
+name: Engine Release
+run-name: Engine Release ${{ inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags:
+      - 'engine-v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建并上传的已有 engine tag，如 engine-v1.2.3'
+        required: true
+        type: string
+
+concurrency:
+  group: engine-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and publish engine
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Validate tag and resolve commit
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^engine-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected an engine tag in the form engine-v1.2.3"
+            exit 1
+          fi
+          # 兼容轻量/附注 tag，并把所有步骤固定到同一 commit。
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          submodules: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build engine (shared script)
+        shell: bash
+        run: bash scripts/build-engine.sh
+
+      - name: Upload engine exe to Release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: engine-windows-x64.exe
+          tag: ${{ steps.resolve.outputs.tag }}
+          overwrite: true
+
+      - name: Upload SHA-256 to Release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: engine-windows-x64.exe.sha256
+          tag: ${{ steps.resolve.outputs.tag }}
+          overwrite: true
