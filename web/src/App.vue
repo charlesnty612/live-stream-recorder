@@ -85,7 +85,7 @@ const lightOverrides: GlobalThemeOverrides = {
 const hostTheme = ref<'light' | 'dark' | null>(null)
 const hostLanguage = ref<string>('zh-CN')
 
-/** 固定阿米巴经典暗色时忽略宿主浅色通知；跟随宿主时实时同步。 */
+/** 固定经典暗色时忽略宿主浅色通知；跟随宿主时实时同步。 */
 const effectiveDark = computed(() => appearance.value === 'classic' || hostTheme.value === 'dark')
 const effectiveTheme = computed(() => (effectiveDark.value ? darkTheme : lightTheme))
 const effectiveOverrides = computed(() => (effectiveDark.value ? darkOverrides : lightOverrides))

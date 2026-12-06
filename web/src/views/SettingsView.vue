@@ -8,6 +8,7 @@ import {
   NSelect,
   NSwitch,
   NSpin,
+  useDialog,
   useMessage,
 } from 'naive-ui'
 import {
@@ -24,8 +25,8 @@ import { get, post, put } from '@/api/client'
 import {
   cancelEngineDownload,
   ENGINE_DOWNLOAD_CONFIGURED,
-  ENGINE_VERSION,
   getEngineStatus,
+  redownloadEngine as requestEngineRedownload,
   startEngineDownload,
 } from '@/api/engine'
 import { engineStatus } from '@/lib/engine-state'
@@ -41,6 +42,7 @@ import {
 } from '@/config/settings-options'
 
 const message = useMessage()
+const dialog = useDialog()
 
 const raw = ref<AppConfig | null>(null)
 const loading = ref(true)
@@ -285,17 +287,22 @@ async function cancelDownload() {
   }
 }
 
-async function checkEngineUpdate() {
-  await refreshEngineStatus()
-  const status = engineStatus.value
-  if (!status) { message.error('无法读取引擎状态'); return }
-  if (status.state === 'ready' && status.version === ENGINE_VERSION) {
-    message.info('当前已是最新版本')
-  } else if (status.state === 'ready') {
-    message.info('发现新版本 ' + ENGINE_VERSION + '，仍需点击下载才会安装')
-  } else {
-    message.info('引擎尚未就绪，请先下载或手动安装')
-  }
+async function redownloadEngine() {
+  dialog.warning({
+    title: '重新下载录播引擎',
+    content: '这会重新下载并替换当前引擎，下载和校验完成前不会移除现有引擎。继续吗？',
+    positiveText: '重新下载',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        const result = await requestEngineRedownload()
+        if (!result.ok && result.error) message.error(result.error)
+        await refreshEngineStatus()
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+  })
 }
 
 /** ---------- 纯本地诊断日志（无外传） ---------- */
@@ -617,14 +624,11 @@ onBeforeUnmount(() => {
             <n-button v-if="!ENGINE_DOWNLOAD_CONFIGURED" type="primary" disabled>下载引擎</n-button>
             <n-button v-else-if="engineStatus?.state === 'missing'" type="primary" @click="installEngine">下载引擎</n-button>
             <n-button v-else-if="engineStatus?.state === 'failed'" type="primary" @click="installEngine">重新下载</n-button>
+            <n-button v-else-if="engineStatus?.state === 'ready'" @click="redownloadEngine">重新下载</n-button>
             <n-button
               v-else-if="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying'"
               @click="cancelDownload"
             >取消</n-button>
-            <n-button
-              :disabled="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying' || engineStatus?.state === 'unsupported'"
-              @click="checkEngineUpdate"
-            >检查更新</n-button>
             <n-button quaternary @click="showManualEngineHelp = !showManualEngineHelp">手动安装说明</n-button>
           </div>
           <ol v-if="showManualEngineHelp" class="manual-list">

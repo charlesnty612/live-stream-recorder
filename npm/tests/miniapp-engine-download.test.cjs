@@ -236,3 +236,101 @@ test('下载中途取消保留 .part，状态回到未安装', async (t) => {
   assert.equal(capturedSignal?.aborted, true);
   assert.equal(fs.existsSync(downloader.finalPath), false);
 });
+
+test('ready 状态 force 重新下载：校验通过后原子替换旧引擎并重启', async (t) => {
+  const dir = tempDataDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { createEngineDownloader } = await loadEngine();
+  const oldBody = Buffer.from('old-engine-binary');
+  const newBody = Buffer.from('new-engine-binary-content');
+  let restarts = 0;
+  const downloader = createEngineDownloader({
+    dataDir: dir,
+    platform: 'win32',
+    arch: 'x64',
+    configured: true,
+    download: descriptor(newBody),
+    fetchImpl: async () => responseFor(newBody),
+    restartEngine: async () => { restarts += 1; },
+  });
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(downloader.finalPath, oldBody);
+  assert.equal(downloader.getStatus().state, 'ready');
+  assert.equal(downloader.start().ok, false);
+
+  assert.equal(downloader.start({ force: true }).ok, true);
+  assert.equal(downloader.getStatus().state, 'downloading');
+  await waitFor(() => restarts === 1 && downloader.getStatus().state === 'ready');
+
+  assert.equal(fs.readFileSync(downloader.finalPath).toString(), newBody.toString());
+  assert.equal(fs.existsSync(downloader.finalPath + '.old'), false);
+  assert.equal(fs.existsSync(downloader.partPath), false);
+  assert.equal(restarts, 1);
+});
+
+test('force 重新下载校验不符：保留旧引擎、删除 .part、不重启', async (t) => {
+  const dir = tempDataDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { createEngineDownloader } = await loadEngine();
+  const oldBody = Buffer.from('old-engine-binary');
+  const newBody = Buffer.from('new-engine-binary-content');
+  let restarts = 0;
+  const downloader = createEngineDownloader({
+    dataDir: dir,
+    platform: 'win32',
+    arch: 'x64',
+    configured: true,
+    download: descriptor(newBody, '0'.repeat(64)),
+    fetchImpl: async () => responseFor(newBody),
+    restartEngine: async () => { restarts += 1; },
+  });
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(downloader.finalPath, oldBody);
+
+  assert.equal(downloader.start({ force: true }).ok, true);
+  assert.equal(downloader.getStatus().state, 'downloading');
+  await waitFor(() => downloader.getStatus().state === 'ready');
+
+  assert.equal(fs.readFileSync(downloader.finalPath).toString(), oldBody.toString());
+  assert.equal(fs.existsSync(downloader.partPath), false);
+  assert.equal(fs.existsSync(downloader.finalPath + '.old'), false);
+  assert.equal(restarts, 0);
+});
+
+test('proxy: ready 状态 /download 返回 409，/redownload 触发 force 下载', async (t) => {
+  const { createProxy } = await import(pathToFileURL(path.join(ROOT, 'miniapp-plugin', 'miniapp', 'node', 'proxy.mjs')).href);
+  let forceArg = 'unset';
+  const fakeDownloader = {
+    getStatus: () => ({ state: 'ready', version: 'v1' }),
+    start: (opts) => { forceArg = opts; return { ok: true, state: 'downloading' }; },
+    cancel: () => ({ ok: true, state: 'missing' }),
+  };
+  const proxy = createProxy({
+    getConnection: () => null,
+    configStore: { get: () => ({}), update: () => true },
+    eventHub: { snapshot: () => [], subscribe: () => {} },
+    log: () => {},
+    clientRoot: ROOT,
+    isClosing: () => false,
+    registerSocket: () => {},
+    unregisterSocket: () => {},
+    fetchImpl: async () => {},
+    now: () => Date.now(),
+    engineDownloader: fakeDownloader,
+  });
+  function call(method, pathname) {
+    return new Promise((resolve, reject) => {
+      const req = { method, url: 'http://localhost' + pathname, headers: { host: '127.0.0.1:41111' }, on: () => {}, pipe: () => {} };
+      const res = { statusCode: 0, writableEnded: false, destroyed: false, setHeader() {}, end(body) { resolve({ status: this.statusCode, body: JSON.parse(String(body || '{}')) }); } };
+      proxy.handle(req, res).catch(reject);
+    });
+  }
+  const a = await call('POST', '/miniapp/engine/download');
+  assert.equal(a.status, 409);
+  assert.equal(a.body.ok, false);
+  assert.equal(forceArg, 'unset');
+
+  const b = await call('POST', '/miniapp/engine/redownload');
+  assert.equal(b.status, 200);
+  assert.deepEqual(forceArg, { force: true });
+});
