@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-// 下载源常量：Release engine-v1.1.3 已发布，以下为真值。
+// 下载源常量：Release engine-v1.1.4 已发布，以下为真值。
 export const ENGINE_DOWNLOAD_CONFIGURED = true;
 export const DOWNLOAD = Object.freeze({
-  url: 'https://github.com/charlesnty612/live-stream-recorder/releases/download/engine-v1.1.3/engine-windows-x64.exe',
-  sha256: '1a4f9ee255b396b84991a9ea3088f66909d6199916bcdbee546fbfdfc1945c20',
-  sizeBytes: 100927488,
-  version: 'engine-v1.1.3',
+  url: 'https://github.com/charlesnty612/live-stream-recorder/releases/download/engine-v1.1.4/engine-windows-x64.exe',
+  sha256: 'e82c8c94c942862084a59bf585ca14728ef45c98cd7d8a622252afd943f4da71',
+  sizeBytes: 103217664,
+  version: 'engine-v1.1.4',
 });
 
 const RESERVE_BYTES = 500 * 1024 * 1024;
