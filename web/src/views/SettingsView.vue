@@ -518,7 +518,7 @@ onBeforeUnmount(() => {
             <n-select v-model:value="form.downloader" :options="downloaderOptions" />
           </label>
           <label class="field wide">
-            <span>FFmpeg 路径（录制引擎） <em>ffmpeg_path</em></span>
+            <span>外部转码工具路径（录制引擎）</span>
             <n-input v-model:value="form.ffmpeg_path" placeholder="留空自动查找 PATH" />
           </label>
         </div>
@@ -609,7 +609,8 @@ onBeforeUnmount(() => {
             <div><span>版本</span><b class="mono">{{ engineStatus.version || '—' }}</b></div>
             <div><span>路径</span><b class="mono">{{ engineStatus.path || '—' }}</b></div>
           </div>
-          <div v-else-if="engineStatus?.error" class="inline-hint">{{ engineStatus.error }}</div>
+          <div v-if="engineStatus?.error" class="inline-hint">{{ engineStatus.error }}</div>
+          <div v-if="engineStatus?.notice" class="inline-hint">{{ engineStatus.notice }}</div>
           <div v-if="!ENGINE_DOWNLOAD_CONFIGURED" class="inline-hint">引擎下载尚未配置</div>
           <div
             v-if="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying'"
@@ -653,7 +654,7 @@ onBeforeUnmount(() => {
             <n-select v-model:value="engineMode" :options="modeOptions" :disabled="!engineAvailable" />
           </label>
           <label class="field wide">
-            <span>biliup-cli 路径（只读）</span>
+            <span>引擎命令行路径（只读）</span>
             <n-input
               :value="engineCliPath"
               readonly
@@ -666,7 +667,7 @@ onBeforeUnmount(() => {
             </small>
           </label>
           <label class="field wide">
-            <span>FFmpeg 路径（Sidecar）</span>
+            <span>外部转码工具路径（Sidecar）</span>
             <n-input v-model:value="engineFfmpegPath" placeholder="留空使用系统 PATH" :disabled="!engineAvailable" />
           </label>
         </div>

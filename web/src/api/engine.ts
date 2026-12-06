@@ -11,6 +11,7 @@ export interface EngineStatus {
   bytesTotal?: number
   speedBps?: number
   error?: string
+  notice?: string
 }
 
 /** 与 Node 侧 engine.mjs 的 ENGINE_DOWNLOAD_CONFIGURED 同步；Release engine-v1.1.3 已发布。 */

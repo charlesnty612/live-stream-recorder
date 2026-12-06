@@ -1,14 +1,16 @@
 /**
  * 录制设置页表单下拉的纯配置常量。
  * 从 SettingsView.vue 抽出，只有 label/value，不含逻辑或响应式状态。
+ *
+ * 注意：value 是与引擎/配置交换的标识符，不得改动；label 为用户可见显示文本。
  */
 
 export const downloaderOptions = [
-  { label: 'FFmpeg', value: 'ffmpeg' },
-  { label: 'Stream Gears（推荐，边录边传）', value: 'stream-gears' },
-  { label: 'Streamlink', value: 'streamlink' },
-  { label: '同步下载器 sync-downloader', value: 'sync-downloader' },
-  { label: 'Mesio', value: 'mesio' },
+  { label: '外部转码工具（需本机自行安装）', value: 'ffmpeg' },
+  { label: '内置下载器（边录边传，推荐）', value: 'stream-gears' },
+  { label: '外部流下载工具（需本机自行安装）', value: 'streamlink' },
+  { label: '内置下载器（同步模式）', value: 'sync-downloader' },
+  { label: '内置下载器（落盘录制）', value: 'mesio' },
 ]
 
 export const qualityOptions = [

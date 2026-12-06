@@ -291,6 +291,9 @@ test('force 重新下载校验不符：保留旧引擎、删除 .part、不重�
   assert.equal(downloader.getStatus().state, 'downloading');
   await waitFor(() => downloader.getStatus().state === 'ready');
 
+  const status = downloader.getStatus();
+  assert.equal(status.state, 'ready');
+  assert.match(status.error, /校验未通过，未安装/);
   assert.equal(fs.readFileSync(downloader.finalPath).toString(), oldBody.toString());
   assert.equal(fs.existsSync(downloader.partPath), false);
   assert.equal(fs.existsSync(downloader.finalPath + '.old'), false);
@@ -333,4 +336,84 @@ test('proxy: ready 状态 /download 返回 409，/redownload 触发 force 下载
   const b = await call('POST', '/miniapp/engine/redownload');
   assert.equal(b.status, 200);
   assert.deepEqual(forceArg, { force: true });
+});
+
+test('force 重新下载：删备份被拒(EPERM)时仍替换成功、状态 ready、重启一次并给出可见提示', async (t) => {
+  const dir = tempDataDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { createEngineDownloader } = await loadEngine();
+  const oldBody = Buffer.from('old-engine-binary');
+  const newBody = Buffer.from('new-engine-binary-content');
+  const eperm = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  const seenBackups = [];
+  let restarts = 0;
+  const downloader = createEngineDownloader({
+    dataDir: dir,
+    platform: 'win32',
+    arch: 'x64',
+    configured: true,
+    download: descriptor(newBody),
+    fetchImpl: async () => responseFor(newBody),
+    restartEngine: async () => { restarts += 1; },
+    unlink: (p) => {
+      if (String(p).includes('.old')) {
+        seenBackups.push(String(p));
+        throw eperm;
+      }
+      return fs.unlinkSync(p);
+    },
+  });
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(downloader.finalPath, oldBody);
+  assert.equal(downloader.getStatus().state, 'ready');
+
+  assert.equal(downloader.start({ force: true }).ok, true);
+  await waitFor(() => restarts === 1);
+
+  const status = downloader.getStatus();
+  assert.equal(status.state, 'ready');
+  assert.equal(fs.readFileSync(downloader.finalPath).toString(), newBody.toString());
+  assert.equal(fs.existsSync(downloader.partPath), false);
+  assert.equal(restarts, 1);
+  assert.ok(seenBackups.length >= 1, '清理必须尝试过备份');
+  assert.ok(typeof status.notice === 'string' && status.notice.length > 0, 'notice 必须有值');
+  assert.ok(status.notice.includes(seenBackups[0]), 'notice 必须包含备份文件路径');
+});
+
+test('force 重新下载：已存在删不掉的旧备份时再次下载仍成功（不依赖删除权限）', async (t) => {
+  const dir = tempDataDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { createEngineDownloader } = await loadEngine();
+  const oldBody = Buffer.from('old-engine-binary');
+  const newBody = Buffer.from('new-engine-binary-content');
+  const staleBackup = Buffer.from('stale-backup-not-deletable');
+  const eperm = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  let restarts = 0;
+  const downloader = createEngineDownloader({
+    dataDir: dir,
+    platform: 'win32',
+    arch: 'x64',
+    configured: true,
+    download: descriptor(newBody),
+    fetchImpl: async () => responseFor(newBody),
+    restartEngine: async () => { restarts += 1; },
+    unlink: (p) => {
+      // 模拟数据目录删除被拒：任何 .old 备份都删不掉。
+      if (String(p).includes('.old')) throw eperm;
+      return fs.unlinkSync(p);
+    },
+  });
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(downloader.finalPath, oldBody);
+  fs.writeFileSync(downloader.finalPath + '.old', staleBackup);
+
+  assert.equal(downloader.start({ force: true }).ok, true);
+  await waitFor(() => restarts === 1);
+
+  const status = downloader.getStatus();
+  assert.equal(status.state, 'ready');
+  assert.equal(fs.readFileSync(downloader.finalPath).toString(), newBody.toString());
+  assert.equal(fs.readFileSync(downloader.finalPath + '.old').toString(), staleBackup.toString());
+  assert.equal(restarts, 1);
+  assert.ok(status.notice && status.notice.length > 0, '清理失败必须给出可见提示');
 });

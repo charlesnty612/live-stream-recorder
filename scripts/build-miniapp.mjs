@@ -65,6 +65,9 @@ async function main() {
     [join(SRC, 'package.json'), join(DIST, 'package.json')],
     [join(SRC, 'icon.png'), join(DIST, 'icon.png')],
     [join(SRC, 'miniapp', 'miniapp.json'), join(DIST, 'miniapp', 'miniapp.json')],
+    // 第三方许可与项目声明：随包分发，满足 MIT / Apache-2.0 的声明保留义务。
+    [join(REPO, 'LICENSE'), join(DIST, 'LICENSE')],
+    [join(REPO, 'NOTICE'), join(DIST, 'NOTICE')],
   ];
   // 下载模块源码放在插件根，构建后进入 miniapp/node/，与 server.mjs 的相对导入一致。
   copies.push([join(SRC, 'engine.mjs'), join(NODE_OUT, 'engine.mjs')]);
@@ -76,8 +79,12 @@ async function main() {
     mkdirSync(dirname(to), { recursive: true });
     cpSync(from, to);
   }
+  // licenses/ 整体递归复制（rust-srec / uncut / frontend 许可文本与审计清单）
+  const licensesSrc = join(REPO, 'licenses');
+  if (!existsSync(licensesSrc)) fail('source missing: licenses/');
+  cpSync(licensesSrc, join(DIST, 'licenses'), { recursive: true });
   // Phase 1 包不携带 skills（配套运维 Skill 属 Phase 3 交付；源文件保留在仓库）
-  log('manifest + node modules copied');
+  log('manifest + node modules + licenses copied');
 
   // 4) 结构自检：无 node_modules / 无符号链接 / 无 .. / 无反斜杠路径 / 声明文件都存在
   const problems = [];
