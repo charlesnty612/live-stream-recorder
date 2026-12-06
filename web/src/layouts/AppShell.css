@@ -295,6 +295,32 @@
   font-size: 12.5px;
 }
 
+.engine-banner {
+  margin: 16px 30px 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  border: 1px solid rgba(240, 180, 41, 0.35);
+  background: rgba(240, 180, 41, 0.12);
+  color: var(--warning, #f0b429);
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.engine-banner-note { opacity: 0.85; }
+
+.engine-banner-action {
+  margin-left: auto;
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
 .page-fade-enter-active,
 .page-fade-leave-active {
   transition: opacity 0.16s ease, transform 0.16s ease;
@@ -350,7 +376,8 @@
   .top-status {
     display: none;
   }
-  .offline-banner {
+  .offline-banner,
+  .engine-banner {
     margin: 10px 12px 0;
   }
 }

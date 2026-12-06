@@ -66,6 +66,8 @@ async function main() {
     [join(SRC, 'icon.png'), join(DIST, 'icon.png')],
     [join(SRC, 'miniapp', 'miniapp.json'), join(DIST, 'miniapp', 'miniapp.json')],
   ];
+  // 下载模块源码放在插件根，构建后进入 miniapp/node/，与 server.mjs 的相对导入一致。
+  copies.push([join(SRC, 'engine.mjs'), join(NODE_OUT, 'engine.mjs')]);
   for (const f of ['server.mjs', 'proxy.mjs', 'sidecar.mjs', 'config.mjs', 'events.mjs']) {
     copies.push([join(SRC, 'miniapp', 'node', f), join(NODE_OUT, f)]);
   }

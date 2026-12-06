@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import {
   NButton,
   NIcon,
@@ -21,6 +21,14 @@ import {
 } from '@vicons/ionicons5'
 import { getConfig, saveConfig } from '@/api/config'
 import { get, post, put } from '@/api/client'
+import {
+  cancelEngineDownload,
+  ENGINE_DOWNLOAD_CONFIGURED,
+  ENGINE_VERSION,
+  getEngineStatus,
+  startEngineDownload,
+} from '@/api/engine'
+import { engineStatus } from '@/lib/engine-state'
 import type { AppConfig } from '@/api/types'
 import { validateFilenameTemplate } from '@/lib/filename-template'
 import { errorMessage, isMiniApp } from '@/lib/runtime-bridge'
@@ -47,7 +55,7 @@ const form = reactive({
   filtering_threshold: 1,
   min_free_space_gb: 0,
   checker_sleep: 10,
-  downloader: 'ffmpeg',
+  downloader: 'stream-gears',
   ffmpeg_path: '',
   douyin_quality: 'origin',
   douyin_protocol: 'flv',
@@ -65,7 +73,7 @@ function applyConfig(config: AppConfig) {
   form.filtering_threshold = config.filtering_threshold ?? 1
   form.min_free_space_gb = Number(((config.min_free_space ?? 0) / 1024 / 1024 / 1024).toFixed(2))
   form.checker_sleep = config.checker_sleep ?? 10
-  form.downloader = config.downloader ?? 'ffmpeg'
+  form.downloader = config.downloader ?? 'stream-gears'
   form.ffmpeg_path = config.ffmpeg_path ?? ''
   form.douyin_quality = config.douyin_quality ?? 'origin'
   form.douyin_protocol = config.douyin_protocol ?? 'flv'
@@ -150,6 +158,8 @@ const engineFfmpegPath = ref('')
 const engineLoading = ref(false)
 const engineError = ref('')
 const engineAvailable = ref(true)
+const showManualEngineHelp = ref(false)
+let enginePollTimer: number | undefined
 
 async function loadRuntimeStatus() {
   if (!isMiniApp()) {
@@ -209,6 +219,82 @@ async function restartEngine() {
     message.error(errorMessage(e))
   } finally {
     engineLoading.value = false
+  }
+}
+
+
+/** ---------- 录播引擎按需安装（本机接口，不静默下载） ---------- */
+function engineStatusText(state?: string): string {
+  switch (state) {
+    case 'ready': return '已就绪'
+    case 'downloading': return '下载中'
+    case 'verifying': return '校验中'
+    case 'failed': return '校验失败'
+    case 'unsupported': return '当前系统不支持'
+    case 'missing': return '未安装'
+    default: return '未知'
+  }
+}
+
+function formatEngineBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let n = value
+  let i = 0
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1 }
+  return n.toFixed(i === 0 ? 0 : 1) + ' ' + units[i]
+}
+
+function enginePercent(): number {
+  const total = engineStatus.value?.bytesTotal ?? 0
+  const done = engineStatus.value?.bytesDownloaded ?? 0
+  if (!total || total <= 0) return 0
+  return Math.min(100, Math.max(0, Math.round(done * 100 / total)))
+}
+
+function engineSpeed(): string {
+  const bps = engineStatus.value?.speedBps ?? 0
+  return bps > 0 ? formatEngineBytes(bps) + '/s' : '—'
+}
+
+async function refreshEngineStatus() {
+  if (!isMiniApp()) return
+  try {
+    engineStatus.value = await getEngineStatus()
+  } catch {
+    engineStatus.value = null
+  }
+}
+
+async function installEngine() {
+  try {
+    const result = await startEngineDownload()
+    if (!result.ok && result.error) message.error(result.error)
+    await refreshEngineStatus()
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
+
+async function cancelDownload() {
+  try {
+    await cancelEngineDownload()
+    await refreshEngineStatus()
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
+
+async function checkEngineUpdate() {
+  await refreshEngineStatus()
+  const status = engineStatus.value
+  if (!status) { message.error('无法读取引擎状态'); return }
+  if (status.state === 'ready' && status.version === ENGINE_VERSION) {
+    message.info('当前已是最新版本')
+  } else if (status.state === 'ready') {
+    message.info('发现新版本 ' + ENGINE_VERSION + '，仍需点击下载才会安装')
+  } else {
+    message.info('引擎尚未就绪，请先下载或手动安装')
   }
 }
 
@@ -320,8 +406,16 @@ async function requestNotification() {
 onMounted(() => {
   void load()
   void loadRuntimeStatus()
+  void refreshEngineStatus()
   void loadDiagnostics()
   checkNotification()
+  enginePollTimer = window.setInterval(() => { void refreshEngineStatus() }, 1500)
+})
+onBeforeUnmount(() => {
+  if (enginePollTimer !== undefined) {
+    window.clearInterval(enginePollTimer)
+    enginePollTimer = undefined
+  }
 })
 </script>
 
@@ -488,6 +582,56 @@ onMounted(() => {
           <div><span>线程数</span><b class="mono">{{ raw?.threads ?? '—' }}</b></div>
           <div><span>投稿后保留</span><b class="mono">{{ raw?.retention_hours ? raw.retention_hours + ' 小时' : '0（不额外延迟）' }}</b></div>
           <div><span>合并阈值</span><b class="mono">{{ raw?.live_merge_minutes ?? '—' }} 分钟</b></div>
+        </div>
+      </section>
+
+      <section class="section panel">
+        <header class="sec-head">
+          <span class="sec-icon cyan"><n-icon :size="17"><VideocamOutline /></n-icon></span>
+          <div>
+            <h2>录播引擎安装</h2>
+            <p>引擎不随包分发，按需下载并校验；不会静默下载或更新</p>
+          </div>
+        </header>
+        <div class="engine-install">
+          <div class="engine-status-row">
+            <span>状态</span>
+            <b>{{ engineStatusText(engineStatus?.state) }}</b>
+          </div>
+          <div v-if="engineStatus?.state === 'ready'" class="readonly engine-detail">
+            <div><span>版本</span><b class="mono">{{ engineStatus.version || '—' }}</b></div>
+            <div><span>路径</span><b class="mono">{{ engineStatus.path || '—' }}</b></div>
+          </div>
+          <div v-else-if="engineStatus?.error" class="inline-hint">{{ engineStatus.error }}</div>
+          <div v-if="!ENGINE_DOWNLOAD_CONFIGURED" class="inline-hint">引擎下载尚未配置</div>
+          <div
+            v-if="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying'"
+            class="engine-progress"
+          >
+            <div class="progress-track"><div class="progress-fill" :style="{ width: enginePercent() + '%' }" /></div>
+            <span class="mono">{{ enginePercent() }}%</span>
+            <span class="mono">{{ formatEngineBytes(engineStatus?.bytesDownloaded || 0) }} / {{ formatEngineBytes(engineStatus?.bytesTotal || 0) }}</span>
+            <span class="mono">{{ engineSpeed() }}</span>
+          </div>
+          <div class="support-actions">
+            <n-button v-if="!ENGINE_DOWNLOAD_CONFIGURED" type="primary" disabled>下载引擎</n-button>
+            <n-button v-else-if="engineStatus?.state === 'missing'" type="primary" @click="installEngine">下载引擎</n-button>
+            <n-button v-else-if="engineStatus?.state === 'failed'" type="primary" @click="installEngine">重新下载</n-button>
+            <n-button
+              v-else-if="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying'"
+              @click="cancelDownload"
+            >取消</n-button>
+            <n-button
+              :disabled="engineStatus?.state === 'downloading' || engineStatus?.state === 'verifying' || engineStatus?.state === 'unsupported'"
+              @click="checkEngineUpdate"
+            >检查更新</n-button>
+            <n-button quaternary @click="showManualEngineHelp = !showManualEngineHelp">手动安装说明</n-button>
+          </div>
+          <ol v-if="showManualEngineHelp" class="manual-list">
+            <li>把引擎可执行文件放到插件数据目录的 <code>bin/</code> 子目录。</li>
+            <li>或在配置里指定引擎可执行文件的路径。</li>
+            <li>或把引擎可执行文件所在目录加入系统 PATH。</li>
+          </ol>
         </div>
       </section>
 

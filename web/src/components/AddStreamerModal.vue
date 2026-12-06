@@ -20,6 +20,7 @@ import { validateFilenameTemplate } from '@/lib/filename-template'
 import { platformName } from '@/lib/format'
 import WechatCapturePanel from './WechatCapturePanel.vue'
 import { isMiniApp } from '@/lib/runtime-bridge'
+import { engineReady } from '@/lib/engine-state'
 
 const props = defineProps<{
   show: boolean
@@ -415,6 +416,7 @@ function onRecorded() {
           v-if="isEdit || activeTab === 'manual'"
           type="primary"
           :loading="saving"
+          :disabled="saving || !engineReady"
           @click="submit"
         >
           {{ isEdit ? '保存修改' : '开始监控' }}

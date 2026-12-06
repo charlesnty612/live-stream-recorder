@@ -15,6 +15,14 @@ import {
 import { useAuth } from '@/composables/useAuth'
 import { getOverview } from '@/api/streamers'
 import { errorMessage, isMiniApp } from '@/lib/runtime-bridge'
+import {
+  cancelEngineDownload,
+  ENGINE_DOWNLOAD_CONFIGURED,
+  getEngineStatus,
+  startEngineDownload,
+} from '@/api/engine'
+import { engineStatus } from '@/lib/engine-state'
+import EngineInstallDialog from '@/components/EngineInstallDialog.vue'
 import logo from '@/assets/logo.png'
 
 const route = useRoute()
@@ -22,6 +30,9 @@ const message = useMessage()
 const { me, loadMe, signOut } = useAuth()
 const version = ref('')
 const online = ref(true)
+const engineDialogShown = ref(false)
+const enginePrompted = ref(false)
+let enginePollTimer: number | undefined
 
 const navs = [
   { name: 'live', label: '直播监控', icon: VideocamOutline, hint: '主播与录制状态' },
@@ -75,6 +86,47 @@ async function probeHealth() {
 }
 
 onMounted(probeHealth)
+
+function neverPromptEngine() {
+  try { return localStorage.getItem('lsr-engine-never-prompt') === '1'; } catch { return false; }
+}
+
+async function refreshEngineStatus() {
+  if (!isMiniApp()) return
+  try {
+    const status = await getEngineStatus()
+    engineStatus.value = status
+    if (!enginePrompted.value && !neverPromptEngine() && status.state !== 'ready') {
+      enginePrompted.value = true
+      engineDialogShown.value = true
+    }
+  } catch {
+    engineStatus.value = null
+  }
+}
+
+async function onEngineDownload() {
+  engineDialogShown.value = false
+  try {
+    await startEngineDownload()
+    await refreshEngineStatus()
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
+
+function onEngineLater() {
+  engineDialogShown.value = false
+}
+
+async function onEngineCancel() {
+  try {
+    await cancelEngineDownload()
+    await refreshEngineStatus()
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
 
 /**
  * 在同步点击事件中弹出独立窗口。modeChangeReloadsPage 为真时，
@@ -141,9 +193,17 @@ function connectEvents() {
 }
 
 onMounted(connectEvents)
+onMounted(() => {
+  void refreshEngineStatus()
+  enginePollTimer = window.setInterval(() => { void refreshEngineStatus() }, 1500)
+})
 onBeforeUnmount(() => {
   eventsSource?.close()
   eventsSource = null
+  if (enginePollTimer !== undefined) {
+    window.clearInterval(enginePollTimer)
+    enginePollTimer = undefined
+  }
 })
 
 async function handleSignOut() {
@@ -246,12 +306,36 @@ async function handleSignOut() {
         未连接录制服务：请检查后端是否运行，登录状态可能已失效
       </div>
 
+      <div v-if="isMiniApp() && engineStatus && engineStatus.state !== 'ready'" class="engine-banner" role="alert">
+        <span>未安装录播引擎，录制功能不可用</span>
+        <span v-if="!ENGINE_DOWNLOAD_CONFIGURED" class="engine-banner-note">引擎下载尚未配置</span>
+        <button
+          v-else-if="engineStatus.state === 'missing' || engineStatus.state === 'failed'"
+          class="engine-banner-action"
+          type="button"
+          @click="onEngineDownload"
+        >立即安装</button>
+        <button
+          v-else-if="engineStatus.state === 'downloading' || engineStatus.state === 'verifying'"
+          class="engine-banner-action"
+          type="button"
+          @click="onEngineCancel"
+        >取消下载</button>
+      </div>
+
       <router-view v-slot="{ Component }">
         <transition name="page-fade" mode="out-in">
           <component :is="Component" />
         </transition>
       </router-view>
     </main>
+
+    <EngineInstallDialog
+      :show="engineDialogShown"
+      :status="engineStatus"
+      @download="onEngineDownload"
+      @later="onEngineLater"
+    />
   </div>
 
 </template>

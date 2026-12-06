@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { NButton, NDropdown, NIcon, NTooltip } from 'naive-ui'
+import { engineReady } from '@/lib/engine-state'
 import {
   EllipsisHorizontal,
   OpenOutline,
@@ -147,6 +148,7 @@ function openRoom() {
           :type="isPaused ? 'primary' : 'default'"
           secondary
           class="main-action"
+          :disabled="!engineReady"
           @click="emit('toggle', streamer)"
         >
           <template #icon>

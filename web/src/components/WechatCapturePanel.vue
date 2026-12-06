@@ -14,6 +14,7 @@ import {
   type CaptureStatus,
 } from '@/api/wechat-capture'
 import { formatDateTime, relativeTime } from '@/lib/format'
+import { engineReady } from '@/lib/engine-state'
 
 const emit = defineEmits<{
   (e: 'recorded', result: CaptureRecordResult): void
@@ -313,6 +314,7 @@ onBeforeUnmount(() => {
             type="primary"
             secondary
             :loading="recordingId === stream.id"
+            :disabled="!engineReady"
             @click="onRecord(stream)"
           >
             一键录制
