@@ -41,6 +41,9 @@ if grep -r -n -E 'include_(bytes|dir)!.*render-tools/fonts' crates/ 2>/dev/null;
 fi
 echo "[engine-build] render fonts are runtime-only; no fetch needed for the standalone exe"
 
+# --- 3.5 预取 Rust 依赖（全新环境上 registry/src 与 git/checkouts 还不存在，先 fetch 再算裁剪前缀） ---
+cargo fetch --locked
+
 # --- 4. 动态计算三类裁剪前缀（registry 根 + git checkouts + 8.3 短路径） ---
 CARGO_HOME_EFF="${CARGO_HOME:-$HOME/.cargo}"
 AWS_SRC="$(find "$CARGO_HOME_EFF/registry/src" -maxdepth 2 -type d -name 'aws-lc-sys-*' 2>/dev/null | head -n1)"
