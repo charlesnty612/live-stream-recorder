@@ -20,7 +20,7 @@ function download() { remember(); emit('download') }
   <n-modal :show="props.show" preset="card" :bordered="false" style="width: 620px; max-width: 92vw"
     title="安装录播引擎">
     <div class="engine-dialog">
-      <p>录播引擎不随包分发：社区限制单文件 16 MiB，引擎约 97 MB。</p>
+      <p>录播引擎不随包分发：社区限制单文件 16 MiB，引擎约 103 MB。</p>
       <p>点击下载后，将从本项目发布页下载 Windows x64 版。</p>
       <p>下载完成后会校验 SHA-256，校验不通过不会安装。</p>
       <div v-if="!ENGINE_DOWNLOAD_CONFIGURED" class="hint">引擎下载尚未配置</div>
